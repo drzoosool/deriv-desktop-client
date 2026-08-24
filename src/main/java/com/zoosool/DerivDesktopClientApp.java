@@ -64,11 +64,10 @@ public class DerivDesktopClientApp extends Application {
         StreakFourFixedDurationTradeDecisionMaker noFilterTradeDecisionMaker =
                 new StreakFourFixedDurationTradeDecisionMaker(trading, balanceHolder, appLogView.logger(), tradeWindowState);
 
-        TickStatsView statsView = new TickStatsView(Platform::runLater, tradeWindowState);
         TickChartView chartView = new TickChartView(tradeWindowState);
 
         // раздаём снапшот и в статистику, и в график
-        FanOutTickStatsSink uiSink = new FanOutTickStatsSink(statsView, chartView);
+        FanOutTickStatsSink uiSink = new FanOutTickStatsSink(chartView);
 
         TickDecisionEngineSink tickDecisionEngineSink = new TickDecisionEngineSink(uiSink, noFilterTradeDecisionMaker);
         TickStatsCalculatorFactory statsCalcFactory = symbol -> {
@@ -85,7 +84,7 @@ public class DerivDesktopClientApp extends Application {
         );
 
         TickHandler tickHandler = new TickHandler(appLogView.logger(), tickEventRouterService);
-        BalanceHandler balanceHandler = new BalanceHandler(balanceHolder, appLogView.logger());
+        BalanceHandler balanceHandler = new BalanceHandler(balanceHolder, tradeWindowState::setBalance, appLogView.logger());
         DerivTickSubscriptionsService derivTickSubscriptionsService = new DerivTickSubscriptionsService(appLogView.logger());
         DerivBalanceSubscriptionsService derivBalanceSubscriptionsService = new DerivBalanceSubscriptionsService(appLogView.logger());
 
@@ -109,7 +108,7 @@ public class DerivDesktopClientApp extends Application {
 
         DerivController derivController = new DerivController(trading, appLogView.logger());
         derivClientMainWindow = new DerivClientMainWindow(
-                derivController, derivSession, appLogView, statsView, chartView, tradeWindowState, safariBridge);
+                derivController, derivSession, appLogView, chartView, tradeWindowState, safariBridge);
 
         pingScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "app-ping");

@@ -4,11 +4,13 @@ import com.zoosool.deriv.DerivOperations;
 import com.zoosool.deriv.DerivTradingService;
 import com.zoosool.enums.TradeMode;
 import com.zoosool.model.ActiveSymbol;
+import com.zoosool.model.Balance;
 import com.zoosool.model.Contract;
 import com.zoosool.model.DerivSession;
 import com.zoosool.safari.SafariBridge;
 import com.zoosool.state.TradeWindowState;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -23,6 +25,7 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 
 import static javafx.collections.FXCollections.observableArrayList;
@@ -95,7 +98,6 @@ public class DerivClientMainWindow {
             DerivOperations operations,
             DerivSession derivSession,
             AppLogView logView,
-            TickStatsView statsView,
             TickChartView chartView,
             TradeWindowState state,
             SafariBridge safariBridge
@@ -1105,6 +1107,46 @@ public class DerivClientMainWindow {
 
         /*
          * ─────────────────────────────────────────────────────────────
+         * BALANCE
+         * ─────────────────────────────────────────────────────────────
+         *
+         * Значение течёт: socket → BalanceHandler → state.balanceProperty().
+         * Мутация проперти маршалится в FX-поток в state.setBalance,
+         * поэтому здесь достаточно binding без ручного runLater.
+         */
+        Label balanceCaption = new Label("Balance");
+        balanceCaption.setStyle("""
+        -fx-text-fill: rgba(255,255,255,0.55);
+        -fx-font-size: 11px;
+        -fx-font-weight: 700;
+        """);
+
+        Label balanceValue = new Label();
+        balanceValue.setStyle("""
+        -fx-text-fill: #22c55e;
+        -fx-font-size: 20px;
+        -fx-font-weight: 800;
+        """);
+
+        balanceValue.textProperty().bind(
+                Bindings.createStringBinding(
+                        () -> formatBalance(state.getBalance()),
+                        state.balanceProperty()
+                )
+        );
+
+        VBox balancePanel = new VBox(2, balanceCaption, balanceValue);
+        balancePanel.setPadding(new Insets(10, 14, 10, 14));
+        balancePanel.setFillWidth(true);
+        balancePanel.setStyle("""
+        -fx-background-color: rgba(34,197,94,0.10);
+        -fx-background-radius: 14;
+        -fx-border-radius: 14;
+        -fx-border-color: rgba(34,197,94,0.25);
+        """);
+
+        /*
+         * ─────────────────────────────────────────────────────────────
          * RIGHT COLUMN
          * ─────────────────────────────────────────────────────────────
          *
@@ -1121,7 +1163,7 @@ public class DerivClientMainWindow {
         rightColumn.getChildren()
                 .addAll(
                         header,
-                        statsView.getNode(),
+                        balancePanel,
                         card,
                         logPane
                 );
@@ -1823,5 +1865,29 @@ public class DerivClientMainWindow {
         )
                 ? "N/A"
                 : value;
+    }
+
+    private static String formatBalance(Balance b) {
+        if (b == null) {
+            return "—";
+        }
+
+        // Deriv отдаёт баланс уже с точностью валюты счёта.
+        // BigDecimal + stripTrailingZeros корректно покрывает и фиат (2 знака),
+        // и крипто (BTC/ETH и т.п. с длинной дробной частью) без таблицы валют.
+        BigDecimal amt = BigDecimal.valueOf(b.amount())
+                .setScale(8, RoundingMode.HALF_UP)
+                .stripTrailingZeros();
+
+        if (amt.scale() < 2) {
+            amt = amt.setScale(2, RoundingMode.HALF_UP);
+        }
+
+        String num = amt.toPlainString();
+        String cur = (b.currency() == null || b.currency().isBlank())
+                ? ""
+                : " " + b.currency();
+
+        return num + cur;
     }
 }
