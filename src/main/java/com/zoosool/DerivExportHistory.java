@@ -41,7 +41,7 @@ public class DerivExportHistory {
     static final String PAT       = "pat_92adc1c8feb022b1f51b083e0e644c985f6d5dad496beaa4eea9eba81b5d5bb2";
     static final String REST_BASE = "https://api.derivws.com/trading/v1/options";
 
-    static final String[] SYMBOLS = {"stpRNG", "stpRNG2", "stpRNG3", "stpRNG4", "stpRNG5"};
+    static final String[] SYMBOLS = {"1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V"};
 
     static final int DAYS = 1;                    // окно назад от момента запуска (сутки)
     static final int PAGE = 5000;                 // потолок ticks_history за запрос
