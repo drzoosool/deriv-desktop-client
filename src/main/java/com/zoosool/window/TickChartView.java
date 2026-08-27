@@ -93,6 +93,9 @@ public final class TickChartView implements TickStatsSink, Resetable {
     private final Map<String, Ring> buffers = new ConcurrentHashMap<>();
     private volatile String currentSymbol = null;
 
+    private volatile String tradeMarkerSymbol = null;
+    private volatile Double tradeMarkerPrice = null;
+
     private final AtomicBoolean dirty = new AtomicBoolean(false);
 
     // ── 2D камера ──────────────────────────────────────────────────────
@@ -302,6 +305,19 @@ public final class TickChartView implements TickStatsSink, Resetable {
         return v < lo ? lo : (v > hi ? hi : v);
     }
 
+    public void setTradeMarker(String symbol, double price) {
+        if (symbol == null || Double.isNaN(price) || Double.isInfinite(price)) return;
+        this.tradeMarkerSymbol = symbol;
+        this.tradeMarkerPrice = price;
+        dirty.set(true);
+    }
+
+    public void clearTradeMarker() {
+        this.tradeMarkerSymbol = null;
+        this.tradeMarkerPrice = null;
+        dirty.set(true);
+    }
+
     @Override
     public void onSnapshot(TickStatsSnapshot s) {
         if (s == null) return;
@@ -419,6 +435,18 @@ public final class TickChartView implements TickStatsSink, Resetable {
                 else g.lineTo(x, y);
             }
             g.stroke();
+        }
+
+        // ── линия входа первой сделки за текущую сессию автотрейда ──────
+        String markerSym = tradeMarkerSymbol;
+        Double markerPrice = tradeMarkerPrice;
+        if (markerSym != null && markerSym.equals(sym) && markerPrice != null) {
+            double yMark = plotCY - (markerPrice - mid) * pxPerPrice + yPan;
+            g.setStroke(Color.web("#dc2626"));
+            g.setLineWidth(1.2);
+            g.setLineDashes(6, 4);
+            g.strokeLine(PAD_LEFT, yMark, PAD_LEFT + plotW, yMark);
+            g.setLineDashes((double[]) null);
         }
 
         // ── метка последней цены ──────────────────────────────────────

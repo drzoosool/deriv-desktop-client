@@ -60,10 +60,12 @@ public class DerivDesktopClientApp extends Application {
 
         DerivTradingService trading = new DerivTradingService(derivConnectorHolder, derivCurrencyHolder, appLogView.logger());
 
-        StreakFourFixedDurationTradeDecisionMaker noFilterTradeDecisionMaker =
-                new StreakFourFixedDurationTradeDecisionMaker(trading, balanceHolder, appLogView.logger(), tradeWindowState);
-
         TickChartView chartView = new TickChartView(tradeWindowState);
+
+        StreakFourFixedDurationTradeDecisionMaker noFilterTradeDecisionMaker =
+                new StreakFourFixedDurationTradeDecisionMaker(
+                        trading, balanceHolder, appLogView.logger(), tradeWindowState,
+                        chartView::setTradeMarker, chartView::clearTradeMarker);
 
         // раздаём снапшот и в статистику, и в график
         FanOutTickStatsSink uiSink = new FanOutTickStatsSink(chartView);

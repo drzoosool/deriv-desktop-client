@@ -930,6 +930,15 @@ public class DerivClientMainWindow {
                                     newV
                             )
                     );
+
+                    if (state.isAutoTradeEnabled()) {
+                        BigDecimal currentStake = parseStakeOrLog();
+                        if (currentStake != null) {
+                            state.setStake(
+                                    currentStake.add(BigDecimal.ONE).toPlainString()
+                            );
+                        }
+                    }
                 });
 
         Label modeLabel =

@@ -58,6 +58,7 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
     private static final String DEFAULT_DURATION_UNIT = "t";
 
     private volatile boolean tradingEnabled = false;
+    private volatile boolean firstTradeMarked = false;
 
     // -------------------------------------------------------------------------
     // Dependencies
@@ -75,6 +76,9 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
     private final SnapTradeLogger virtualSnapLogger;
 
     private final TradeWindowState tradeWindowState;
+
+    private final java.util.function.BiConsumer<String, Double> tradeMarker;
+    private final Runnable tradeMarkerClearer;
 
     // -------------------------------------------------------------------------
     // Trading state
@@ -154,12 +158,16 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
             DerivTradingService trading,
             BalanceHolder balanceHolder,
             Consumer<String> logger,
-            TradeWindowState tradeWindowState) {
+            TradeWindowState tradeWindowState,
+            java.util.function.BiConsumer<String, Double> tradeMarker,
+            Runnable tradeMarkerClearer) {
 
         this.trading = Objects.requireNonNull(trading, "trading");
         this.balanceHolder = Objects.requireNonNull(balanceHolder, "balanceHolder");
         this.log = Objects.requireNonNull(logger, "logger");
         this.tradeWindowState = Objects.requireNonNull(tradeWindowState, "tradeWindowState");
+        this.tradeMarker = Objects.requireNonNull(tradeMarker, "tradeMarker");
+        this.tradeMarkerClearer = Objects.requireNonNull(tradeMarkerClearer, "tradeMarkerClearer");
 
         this.snapLogger = new SnapTradeLogger(Path.of("snap-trades"), logger);
         this.virtualSnapLogger = new SnapTradeLogger(Path.of("snap-virtual-trades"), logger);
@@ -170,6 +178,10 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
             this.tradingEnabled = newV;
             if (newV) {
                 this.maxStakeMetronomeCount.set(tradeWindowState.getDuration());
+                this.firstTradeMarked = false;
+            } else {
+                this.tradeMarkerClearer.run();
+                this.firstTradeMarked = false;
             }
 
             if (newV) {
@@ -227,7 +239,7 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
 
         switch (mode) {
             case SNAP -> handleSnapManaged(symbol, snapshot, researchTicksSupplier);
-            case METRONOME -> fireMetronomeTick(symbol);
+            case METRONOME -> fireMetronomeTick(symbol, snapshot.lastQuote());
         }
     }
 
@@ -365,6 +377,11 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
                 + " ladderIdx=" + plan.stake().ladderIdxAtSend()
                 + " durationSec=" + CONTRACT_DURATION_SECONDS
                 + " researchTicks=" + plan.researchTicks().size());
+
+        if (!firstTradeMarked && plan.signalSnapshot().lastQuote() != null) {
+            firstTradeMarked = true;
+            tradeMarker.accept(plan.symbol(), plan.signalSnapshot().lastQuote());
+        }
 
         CompletableFuture<DerivTradingService.BuySellResult> fut =
                 trading.buyOneAndAwait(plan.contract(), plan.tradeDirection());
@@ -714,7 +731,7 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
     // in-flight/лестницу не трогаем.
     // -------------------------------------------------------------------------
 
-    private void fireMetronomeTick(String symbol) {
+    private void fireMetronomeTick(String symbol, Double lastQuote) {
         var selected = tradeWindowState.getSelectedAsset();
         if (selected == null || !selected.symbol().equals(symbol)) return;
 
@@ -739,6 +756,11 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
                 trading.buyFall(contract);
             }
             maxStakeMetronomeCount.addAndGet(-1);
+
+            if (!firstTradeMarked && lastQuote != null) {
+                firstTradeMarked = true;
+                tradeMarker.accept(symbol, lastQuote);
+            }
         }
     }
 
