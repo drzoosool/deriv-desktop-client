@@ -9,7 +9,6 @@ import com.zoosool.state.TradeWindowState;
 import com.zoosool.window.AppLogView;
 import com.zoosool.window.DerivClientMainWindow;
 import com.zoosool.window.TickChartView;
-import com.zoosool.window.TickStatsView;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
@@ -53,7 +52,7 @@ public class DerivDesktopClientApp extends Application {
                 appLogView.logger()
         );
 
-        tickStatsExecutor = Executors.newFixedThreadPool(13, newDaemonThreadFactory("tick-stats-"));
+        tickStatsExecutor = Executors.newCachedThreadPool(newDaemonThreadFactory("tick-stats-"));
 
         DerivCurrencyHolder derivCurrencyHolder = new DerivCurrencyHolder();
         DerivConnectorHolder derivConnectorHolder = new DerivConnectorHolder();

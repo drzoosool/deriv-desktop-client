@@ -59,12 +59,6 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
 
     private volatile boolean tradingEnabled = false;
 
-    // снимок параметров метронома: пишется на JavaFX-потоке при включении,
-    // читается потоком тиков. volatile -> видимость гарантирована.
-    private volatile DerivTradingService.Direction metroDir;
-    private volatile BigDecimal metroStake;
-    private volatile String metroSymbol;
-
     // -------------------------------------------------------------------------
     // Dependencies
     // -------------------------------------------------------------------------
@@ -173,15 +167,9 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
         this.tradingEnabled = tradeWindowState.isAutoTradeEnabled();
 
         tradeWindowState.autoTradeEnabledProperty().addListener((obs, oldV, newV) -> {
+            this.tradingEnabled = newV;
             if (newV) {
                 this.maxStakeMetronomeCount.set(tradeWindowState.getDuration());
-                var metroSel = tradeWindowState.getSelectedAsset();
-                this.metroDir = tradeWindowState.getDirection();
-                this.metroStake = parseStakeQuiet(tradeWindowState.getStake());
-                this.metroSymbol = (metroSel == null) ? null : metroSel.symbol();
-                this.tradingEnabled = true;
-            } else {
-                this.tradingEnabled = false;
             }
 
             if (newV) {
@@ -235,7 +223,6 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
         if (!tradingEnabled) return;
 
         TradeMode mode = tradeWindowState.getTradeMode();
-        System.out.println("ROUTE mode=" + mode + " sym=" + symbol);
         if (mode == null) return;
 
         switch (mode) {
@@ -728,22 +715,29 @@ public final class StreakFourFixedDurationTradeDecisionMaker implements TradeDec
     // -------------------------------------------------------------------------
 
     private void fireMetronomeTick(String symbol) {
-        System.out.println("tradingEnabled: " + tradingEnabled);
-        if (!tradingEnabled) return;
-        System.out.println("metroSymbol: " + metroSymbol + " !metroSymbol.equals(symbol): " + !metroSymbol.equals(symbol));
-        if (metroSymbol == null || !metroSymbol.equals(symbol)) return;
-        System.out.println("metroDir: " + metroDir);
-        if (metroDir == null) return;
-        System.out.println("metroDir: " + metroStake);
-        if (metroStake == null) return;
+        var selected = tradeWindowState.getSelectedAsset();
+        if (selected == null || !selected.symbol().equals(symbol)) return;
 
-        Contract contract = new Contract(symbol, metroStake, 1, DEFAULT_DURATION_UNIT,
+        if (!tradingEnabled) return;
+
+        DerivTradingService.Direction dir = tradeWindowState.getDirection();
+        if (dir == null) return;
+
+        BigDecimal stake = parseStakeQuiet(tradeWindowState.getStake());
+        if (stake == null) return;
+
+        Contract contract = new Contract(
+                symbol, stake, 1, DEFAULT_DURATION_UNIT,
                 tradeWindowState.getBasis(), tradeWindowState.isAllowEquals());
 
-        System.out.println("test");
+        if (!tradingEnabled) return;
+
         if (maxStakeMetronomeCount.get() > 0) {
-            if (metroDir == DerivTradingService.Direction.UP) trading.buyRise(contract);
-            else trading.buyFall(contract);
+            if (dir == DerivTradingService.Direction.UP) {
+                trading.buyRise(contract);
+            } else {
+                trading.buyFall(contract);
+            }
             maxStakeMetronomeCount.addAndGet(-1);
         }
     }
