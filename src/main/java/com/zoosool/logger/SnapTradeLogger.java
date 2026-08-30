@@ -116,11 +116,11 @@ public final class SnapTradeLogger {
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             String msg = "SnapTradeLogger: файл создан " + file.toAbsolutePath();
             errLog.accept(msg);
-            System.out.println(msg); // подстраховка на случай пустого errLog
+//            System.out.println(msg); // подстраховка на случай пустого errLog
         } catch (Exception ex) {
             String msg = "SnapTradeLogger.open FAILED: " + ex;
             errLog.accept(msg);
-            System.out.println(msg);
+//            System.out.println(msg);
             ex.printStackTrace();
             writer = null;
         }

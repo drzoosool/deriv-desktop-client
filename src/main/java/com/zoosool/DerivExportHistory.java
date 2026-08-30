@@ -88,7 +88,7 @@ public class DerivExportHistory {
             return;
         }
         String accountId = demo.path("account_id").asText();
-        System.out.printf(">>> demo account_id=%s%n", accountId);
+//        System.out.printf(">>> demo account_id=%s%n", accountId);
 
         // ── ФАЗА 2: OTP -> WS URL ────────────────────────────────────
         String otpRaw = restPost("/accounts/" + accountId + "/otp", "");
@@ -97,7 +97,7 @@ public class DerivExportHistory {
             System.err.println("Нет data.url:\n" + pretty(otpRaw));
             return;
         }
-        System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl));
+//        System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl));
 
         // ── ФАЗА 3: качаем ───────────────────────────────────────────
         Files.createDirectories(OUT_DIR);
@@ -118,7 +118,7 @@ public class DerivExportHistory {
         }
 
         exporter.close();
-        System.out.println("Готово. Файлы в " + OUT_DIR.toAbsolutePath());
+//        System.out.println("Готово. Файлы в " + OUT_DIR.toAbsolutePath());
     }
 
     // ── WS экспортёр ──────────────────────────────────────────────────
@@ -133,7 +133,7 @@ public class DerivExportHistory {
         }
 
         @Override public void onOpen(ServerHandshake h) {
-            System.out.println("[ws] открыт, статус=" + h.getHttpStatus());
+//            System.out.println("[ws] открыт, статус=" + h.getHttpStatus());
         }
 
         @Override public void onMessage(String message) {
@@ -153,7 +153,7 @@ public class DerivExportHistory {
         }
 
         @Override public void onClose(int code, String reason, boolean remote) {
-            System.out.printf("[ws] закрыт code=%d remote=%s reason=%s%n", code, remote, reason);
+//            System.out.printf("[ws] закрыт code=%d remote=%s reason=%s%n", code, remote, reason);
             // разбудить все висящие запросы, чтобы не зависли навечно
             pending.values().forEach(f -> f.completeExceptionally(
                     new IllegalStateException("ws closed code=" + code)));
@@ -218,8 +218,8 @@ public class DerivExportHistory {
                     totalWritten += wroteThisPage;
                     oldestSeen = Math.min(oldestSeen, pageOldest);
 
-                    System.out.printf("[%s] page=%d got=%d wrote=%d oldest=%d newest=%d%n",
-                            symbol, page, n, wroteThisPage, pageOldest, pageNewest);
+//                    System.out.printf("[%s] page=%d got=%d wrote=%d oldest=%d newest=%d%n",
+//                            symbol, page, n, wroteThisPage, pageOldest, pageNewest);
 
                     // дошли до границы 3 дней — стоп
                     if (pageOldest <= sinceSec) break;
@@ -234,9 +234,9 @@ public class DerivExportHistory {
                 }
             }
 
-            System.out.printf(">>> %s: записано %d тиков, самый старый epoch=%s (граница=%d)%n%n",
-                    symbol, totalWritten,
-                    (oldestSeen == Long.MAX_VALUE ? "нет" : oldestSeen), sinceSec);
+//            System.out.printf(">>> %s: записано %d тиков, самый старый epoch=%s (граница=%d)%n%n",
+//                    symbol, totalWritten,
+//                    (oldestSeen == Long.MAX_VALUE ? "нет" : oldestSeen), sinceSec);
         }
 
         /** Один запрос ticks_history: [sinceHint..end], count=PAGE, без подписки. */

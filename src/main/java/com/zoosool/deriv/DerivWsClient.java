@@ -66,7 +66,7 @@ public class DerivWsClient extends WebSocketClient {
         super(serverUri);
         // token намеренно не валидируется: авторизация теперь через OTP в URL
         this.token = token;
-        this.log = (log != null) ? log : System.out::println;
+        this.log = (log != null) ? log : (s -> { });
         this.tickHandler = tickHandler;
         this.balanceHandler = balanceHandler;
     }

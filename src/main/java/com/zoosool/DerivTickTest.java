@@ -40,9 +40,9 @@ public class DerivTickTest {
         }
 
         // ── ФАЗА 1: список счетов ────────────────────────────────────
-        System.out.println(">>> GET /accounts");
+//        System.out.println(">>> GET /accounts");
         String accountsRaw = restGet("/accounts");
-        System.out.println("RAW accounts:\n" + pretty(accountsRaw) + "\n");
+//        System.out.println("RAW accounts:\n" + pretty(accountsRaw) + "\n");
 
         JsonNode accounts = M.readTree(accountsRaw).path("data");
         if (!accounts.isArray() || accounts.isEmpty()) {
@@ -65,12 +65,12 @@ public class DerivTickTest {
         }
         String accountId = demo.path("account_id").asText();
         String currency  = demo.path("currency").asText();
-        System.out.printf(">>> demo: account_id=%s currency=%s%n%n", accountId, currency);
+//        System.out.printf(">>> demo: account_id=%s currency=%s%n%n", accountId, currency);
 
         // ── ФАЗА 2: OTP -> URL сокета ────────────────────────────────
-        System.out.println(">>> POST /accounts/" + accountId + "/otp");
+//        System.out.println(">>> POST /accounts/" + accountId + "/otp");
         String otpRaw = restPost("/accounts/" + accountId + "/otp", "");
-        System.out.println("RAW otp:\n" + pretty(otpRaw) + "\n");
+//        System.out.println("RAW otp:\n" + pretty(otpRaw) + "\n");
 
         String wsUrl = M.readTree(otpRaw).path("data").path("url").asText(null);
         if (wsUrl == null || wsUrl.isBlank()) {
@@ -82,7 +82,7 @@ public class DerivTickTest {
             System.err.println("URL не похож на demo-сокет: " + redact(wsUrl));
             return;
         }
-        System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl) + "\n");
+//        System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl) + "\n");
 
         // ── ФАЗА 3: сокет + подписка ─────────────────────────────────
         connectAndStream(wsUrl);
@@ -125,12 +125,12 @@ public class DerivTickTest {
 
         WebSocketClient client = new WebSocketClient(URI.create(wsUrl)) {
             @Override public void onOpen(ServerHandshake h) {
-                System.out.println("[ws] открыт, статус=" + h.getHttpStatus());
+//                System.out.println("[ws] открыт, статус=" + h.getHttpStatus());
                 // подписка на тики. echo_req опционален -> коррелируем по req_id
                 String sub = String.format(
                         "{\"ticks\":\"%s\",\"subscribe\":1,\"req_id\":%d}",
                         SYMBOL, reqId.getAndIncrement());
-                System.out.println("[ws] -> " + sub);
+//                System.out.println("[ws] -> " + sub);
                 send(sub);
             }
 
@@ -141,24 +141,24 @@ public class DerivTickTest {
                     String type = n.path("msg_type").asText("");
                     if ("tick".equals(type)) {
                         JsonNode t = n.path("tick");
-                        System.out.printf("[tick] %s  quote=%s  epoch=%s%n",
-                                t.path("symbol").asText(),
-                                t.path("quote").asText(),
-                                t.path("epoch").asText());
+//                        System.out.printf("[tick] %s  quote=%s  epoch=%s%n",
+//                                t.path("symbol").asText(),
+//                                t.path("quote").asText(),
+//                                t.path("epoch").asText());
                     } else if (n.has("error")) {
                         System.err.println("[ws err] " + n.path("error").toString());
                     } else {
-                        System.out.println("[ws msg] " + type + " :: " + message);
+//                        System.out.println("[ws msg] " + type + " :: " + message);
                     }
                 } catch (Exception e) {
-                    System.out.println("[ws raw] " + message);
+//                    System.out.println("[ws raw] " + message);
                 }
             }
 
             @Override public void onClose(int code, String reason, boolean remote) {
                 // код важнее факта: 1006 = сеть/TLS, не авторизация
-                System.out.printf("[ws] закрыт code=%d remote=%s reason=%s%n",
-                        code, remote, reason);
+//                System.out.printf("[ws] закрыт code=%d remote=%s reason=%s%n",
+//                        code, remote, reason);
                 closed.countDown();
             }
 
@@ -167,7 +167,7 @@ public class DerivTickTest {
             }
         };
 
-        System.out.println("[ws] подключаюсь...");
+//        System.out.println("[ws] подключаюсь...");
         client.connectBlocking();          // блокирующе — удобно для теста
 
         // keepalive: в legacy простой >2 мин рвал коннект. Проверяем, живо ли в новом.
@@ -182,7 +182,7 @@ public class DerivTickTest {
         ping.start();
 
         closed.await();                    // держим main живым, пока сокет открыт
-        System.out.println("Готово.");
+//        System.out.println("Готово.");
     }
 
     // ── utils ────────────────────────────────────────────────────────

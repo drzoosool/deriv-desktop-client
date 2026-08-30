@@ -36,9 +36,9 @@ public class DerivWebSocketClientFactory {
             }
 
             // ── ФАЗА 1: список счетов ────────────────────────────────────
-            System.out.println(">>> GET /accounts");
+//            System.out.println(">>> GET /accounts");
             String accountsRaw = restGet("/accounts", cfg);
-            System.out.println("RAW accounts:\n" + pretty(accountsRaw) + "\n");
+//            System.out.println("RAW accounts:\n" + pretty(accountsRaw) + "\n");
 
             JsonNode accounts = M.readTree(accountsRaw).path("data");
             if (!accounts.isArray() || accounts.isEmpty()) {
@@ -61,12 +61,12 @@ public class DerivWebSocketClientFactory {
             }
             String accountId = demo.path("account_id").asText();
             String currency = demo.path("currency").asText();
-            System.out.printf(">>> demo: account_id=%s currency=%s%n%n", accountId, currency);
+//            System.out.printf(">>> demo: account_id=%s currency=%s%n%n", accountId, currency);
 
             // ── ФАЗА 2: OTP -> URL сокета ────────────────────────────────
-            System.out.println(">>> POST /accounts/" + accountId + "/otp");
+//            System.out.println(">>> POST /accounts/" + accountId + "/otp");
             String otpRaw = restPost("/accounts/" + accountId + "/otp", "", cfg);
-            System.out.println("RAW otp:\n" + pretty(otpRaw) + "\n");
+//            System.out.println("RAW otp:\n" + pretty(otpRaw) + "\n");
 
             String wsUrl = M.readTree(otpRaw).path("data").path("url").asText(null);
             if (wsUrl == null || wsUrl.isBlank()) {
@@ -76,7 +76,7 @@ public class DerivWebSocketClientFactory {
             if (!wsUrl.contains("/ws/demo")) {
                 throw new IllegalStateException("URL не похож на demo-сокет: " + redact(wsUrl));
             }
-            System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl) + "\n");
+//            System.out.println(">>> ws url (otp скрыт): " + redact(wsUrl) + "\n");
 
             DerivWsClient derivWsClient = new DerivWsClient(URI.create(wsUrl), cfg.derivToken(), uiLog, tickHandler, balanceHandler);
             return new DerivConnection(derivWsClient, currency, accountId);
