@@ -14,7 +14,12 @@ import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -28,11 +33,17 @@ public class DerivDesktopClientApp extends Application {
 
     private ExecutorService appIoExecutor;
     private ScheduledExecutorService pingScheduler;
+    private ScheduledExecutorService diagScheduler;
 
     private ExecutorService tickStatsExecutor;
     private TickEventRouterService tickEventRouterService;
 
     private DerivConnector connector;
+    private TickChartView chartView;
+
+    private volatile Thread fxAppThread;
+    private volatile boolean fxWatchdogRunning = false;
+    private Thread fxWatchdogThread;
 
     @Override
     public void init() {
@@ -60,7 +71,7 @@ public class DerivDesktopClientApp extends Application {
 
         DerivTradingService trading = new DerivTradingService(derivConnectorHolder, derivCurrencyHolder, appLogView.logger());
 
-        TickChartView chartView = new TickChartView(tradeWindowState);
+        chartView = new TickChartView(tradeWindowState, appLogView.logger());
 
         StreakFourFixedDurationTradeDecisionMaker noFilterTradeDecisionMaker =
                 new StreakFourFixedDurationTradeDecisionMaker(
@@ -116,10 +127,99 @@ public class DerivDesktopClientApp extends Application {
             t.setDaemon(true);
             return t;
         });
+
+        diagScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "diag-health");
+            t.setDaemon(true);
+            return t;
+        });
+        startHealthSampler(chartView);
+    }
+
+    /**
+     * Периодический слепок здоровья JVM/приложения в diag-логи: используемая куча,
+     * число живых потоков, дельта GC-пауз за интервал, число обработанных тиков
+     * и размер пула tick-stats-воркеров. Не трогает FX-поток, пишет асинхронно.
+     */
+    private void startHealthSampler(TickChartView chartView) {
+        ThreadMXBean threadBean = ManagementFactory.getThreadMXBean();
+        var gcBeans = ManagementFactory.getGarbageCollectorMXBeans();
+        Map<String, long[]> gcPrev = new HashMap<>();
+        Runtime rt = Runtime.getRuntime();
+
+        diagScheduler.scheduleAtFixedRate(() -> {
+            try {
+                long usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
+                long maxMb = rt.maxMemory() / (1024 * 1024);
+                int threadCount = threadBean.getThreadCount();
+
+                StringBuilder gcInfo = new StringBuilder();
+                for (GarbageCollectorMXBean gc : gcBeans) {
+                    long count = gc.getCollectionCount();
+                    long time = gc.getCollectionTime();
+                    long[] prev = gcPrev.computeIfAbsent(gc.getName(), k -> new long[]{count, time});
+                    long dCount = count - prev[0];
+                    long dTime = time - prev[1];
+                    prev[0] = count;
+                    prev[1] = time;
+                    gcInfo.append(" ").append(gc.getName().replace(" ", "_"))
+                            .append("(+").append(dCount).append("col/+").append(dTime).append("ms)");
+                }
+
+                int tickPoolSize = (tickStatsExecutor instanceof java.util.concurrent.ThreadPoolExecutor tpe)
+                        ? tpe.getPoolSize() : -1;
+
+                appLogView.logger().accept("[HEALTH] heapUsedMb=" + usedMb + "/" + maxMb
+                        + " liveThreads=" + threadCount
+                        + " tickStatsPoolSize=" + tickPoolSize
+                        + " ticksSeenByChart=" + chartView.getTotalTicksSeen()
+                        + " gcDelta=" + gcInfo);
+            } catch (Exception ex) {
+                appLogView.logger().accept("[HEALTH] sampler FAILED: " + ex);
+            }
+        }, 15, 15, TimeUnit.SECONDS);
+    }
+
+    private void startFxWatchdog() {
+        fxWatchdogRunning = true;
+        fxWatchdogThread = new Thread(() -> {
+            long lastSampledStallEpoch = 0L;
+            while (fxWatchdogRunning) {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+
+                Thread fx = fxAppThread;
+                long heartbeat = (chartView == null) ? 0L : chartView.getLastPulseNanos();
+                if (fx == null || heartbeat == 0L) continue;
+
+                long stallNanos = System.nanoTime() - heartbeat;
+                if (stallNanos > 60_000_000L) {
+                    StackTraceElement[] trace = fx.getStackTrace();
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("[FX_STALL_STACK] stalledMsSoFar=").append(stallNanos / 1_000_000)
+                            .append(" epoch=").append(heartbeat == lastSampledStallEpoch ? "same" : "new");
+                    int limit = Math.min(trace.length, 20);
+                    for (int i = 0; i < limit; i++) {
+                        sb.append("\n    at ").append(trace[i]);
+                    }
+                    appLogView.logger().accept(sb.toString());
+                    lastSampledStallEpoch = heartbeat;
+                }
+            }
+        }, "fx-watchdog");
+        fxWatchdogThread.setDaemon(true);
+        fxWatchdogThread.start();
     }
 
     @Override
     public void start(Stage stage) {
+        fxAppThread = Thread.currentThread();
+        startFxWatchdog();
+
         stage.setTitle("Deriv Desktop Client (MVP)");
 
         Scene scene = new Scene(derivClientMainWindow.getVisualArea());
@@ -174,10 +274,23 @@ public class DerivDesktopClientApp extends Application {
             pingScheduler = null;
         }
 
+        if (diagScheduler != null) {
+            diagScheduler.shutdownNow();
+            diagScheduler = null;
+        }
+
+        fxWatchdogRunning = false;
+        if (fxWatchdogThread != null) {
+            fxWatchdogThread.interrupt();
+            fxWatchdogThread = null;
+        }
+
         if (appIoExecutor != null) {
             appIoExecutor.shutdownNow();
             appIoExecutor = null;
         }
+
+        appLogView.close();
     }
 
     private static java.util.concurrent.ThreadFactory newDaemonThreadFactory(String prefix) {

@@ -46,6 +46,13 @@ public class DerivWsClient extends WebSocketClient {
 
     private final Consumer<String> log;
 
+    private static final long SOCKET_SILENCE_WARN_NANOS = 2_000_000_000L; // 2с
+    private volatile long lastMessageNanos = 0L;
+
+    private static final long THROUGHPUT_REPORT_NANOS = 10_000_000_000L; // 10с
+    private final Map<String, java.util.concurrent.atomic.AtomicLong> countsByType = new ConcurrentHashMap<>();
+    private volatile long throughputPeriodStartNanos = 0L;
+
     /**
      * Готовность сессии. Раньше завершался ответом на authorize;
      * теперь — фактом открытия сокета (OTP уже авторизовал соединение).
@@ -88,11 +95,67 @@ public class DerivWsClient extends WebSocketClient {
                 mapper.createObjectNode().put("status", "authorized_via_otp"));
     }
 
+    private static final long ON_MESSAGE_SLOW_WARN_NANOS = 15_000_000L; // 15мс
+
     @Override
     public void onMessage(String message) {
+        long t0 = System.nanoTime();
+
+        long prev = lastMessageNanos;
+        lastMessageNanos = t0;
+        if (prev != 0L) {
+            long silenceNanos = t0 - prev;
+            if (silenceNanos > SOCKET_SILENCE_WARN_NANOS) {
+                log("[WS_SOCKET_SILENCE] silenceMs=" + (silenceNanos / 1_000_000));
+            }
+        }
+
+        try {
+            onMessageInternal(message);
+        } finally {
+            long tookNanos = System.nanoTime() - t0;
+            if (tookNanos > ON_MESSAGE_SLOW_WARN_NANOS) {
+                log("[WS_SLOW_MSG] tookMs=" + (tookNanos / 1_000_000)
+                        + " len=" + message.length());
+            }
+        }
+    }
+
+    private void countMessageAndMaybeReport(String msgType) {
+        countsByType.computeIfAbsent(msgType, k -> new java.util.concurrent.atomic.AtomicLong()).incrementAndGet();
+
+        long now = System.nanoTime();
+        if (throughputPeriodStartNanos == 0L) {
+            throughputPeriodStartNanos = now;
+            return;
+        }
+        if (now - throughputPeriodStartNanos < THROUGHPUT_REPORT_NANOS) return;
+
+        Map<String, Long> snapshot = new java.util.LinkedHashMap<>();
+        long total = 0;
+        for (var entry : countsByType.entrySet()) {
+            long c = entry.getValue().getAndSet(0);
+            total += c;
+            snapshot.put(entry.getKey(), c);
+        }
+
+        StringBuilder sb = new StringBuilder("[WS_THROUGHPUT] periodSec="
+                + ((now - throughputPeriodStartNanos) / 1_000_000_000L)
+                + " total=" + total);
+        for (var entry : snapshot.entrySet()) {
+            sb.append(" ").append(entry.getKey()).append("=").append(entry.getValue());
+        }
+        log(sb.toString());
+
+        throughputPeriodStartNanos = now;
+    }
+
+    private void onMessageInternal(String message) {
         try {
             JsonNode node = mapper.readTree(message);
             String msgType = node.path("msg_type").asText("");
+
+            countMessageAndMaybeReport(msgType.isBlank() ? "unknown" : msgType);
 
             // 1) Complete pending request futures (req_id correlation)
             JsonNode reqIdNode = node.get("req_id");

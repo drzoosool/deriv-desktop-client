@@ -16,26 +16,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
-/**
- * Живой график: цена + выбранная MA. Фиксированная плотность по X + независимый
- * масштаб по Y. 2D-камера:
- *  - pxPerTick  — плотность по X (сколько пикселей на тик)
- *  - yZoom      — масштаб по Y (1.0 = видимые тики вписаны в высоту; >1 растянуто)
- *  - yPan       — вертикальный сдвиг (когда Y растянут)
- *  - scrollOffset — сдвиг окна по истории (в тиках от правого края)
- *
- * Управление (тачпад):
- *  - щипок (ZoomEvent)      — ОБЩИЙ зум: pxPerTick и yZoom разом (относительно настроенных)
- *  - гориз. свайп / drag    — пан по истории (X)
- *  - верт. свайп            — пан по цене (Y), когда растянуто
- *  - колесо мыши            — общий зум
- *  - слайдер слева (верт.)  — Y-зум независимо
- *  - слайдер снизу (гориз.) — X-плотность независимо
- *  - двойной клик           — сброс к live + дефолты
- *
- * MA берётся готовой из снапшота, не пересчитывается. Буферы по каждому символу.
- */
 public final class TickChartView implements TickStatsSink, Resetable {
 
     private static final int CAPACITY = 500;
@@ -86,6 +69,7 @@ public final class TickChartView implements TickStatsSink, Resetable {
     }
 
     private final TradeWindowState state;
+    private final Consumer<String> diagLog;
 
     private final Pane root = new Pane();
     private final Canvas canvas = new Canvas();
@@ -97,6 +81,21 @@ public final class TickChartView implements TickStatsSink, Resetable {
     private volatile Double tradeMarkerPrice = null;
 
     private final AtomicBoolean dirty = new AtomicBoolean(false);
+    private final AtomicLong totalTicksSeen = new AtomicLong(0);
+
+    private static final long PULSE_GAP_WARN_NANOS = 40_000_000L;   // 40мс между кадрами AnimationTimer
+    private static final long DRAW_DURATION_WARN_NANOS = 8_000_000L; // 8мс на сам draw()
+    private volatile long lastPulseNanos = 0L;
+
+    public long getLastPulseNanos() {
+        return lastPulseNanos;
+    }
+
+
+    private volatile boolean staleIndicatorShown = false;
+
+    private static final long TICK_GAP_WARN_NANOS = 2_500_000_000L; // 2.5с без нового тика по текущему символу
+    private final Map<String, Long> lastTickNanosBySymbol = new ConcurrentHashMap<>();
 
     // ── 2D камера ──────────────────────────────────────────────────────
     private double pxPerTick = PX_PER_TICK_DEFAULT;
@@ -111,8 +110,9 @@ public final class TickChartView implements TickStatsSink, Resetable {
     private double lastDragX, lastDragY;
     private double dragAccumX;
 
-    public TickChartView(TradeWindowState state) {
+    public TickChartView(TradeWindowState state, Consumer<String> diagLog) {
         this.state = Objects.requireNonNull(state, "state");
+        this.diagLog = Objects.requireNonNull(diagLog, "diagLog");
         buildUi();
         installInput();
         startRenderLoop();
@@ -335,14 +335,56 @@ public final class TickChartView implements TickStatsSink, Resetable {
         }
 
         buffers.computeIfAbsent(sym, k -> new Ring()).add(q, maByIndex);
+        totalTicksSeen.incrementAndGet();
+
+        long now = System.nanoTime();
+        Long prevTickNanos = lastTickNanosBySymbol.put(sym, now);
+        if (prevTickNanos != null && sym.equals(currentSymbol)) {
+            long gap = now - prevTickNanos;
+            if (gap > TICK_GAP_WARN_NANOS) {
+                diagLog.accept("[CHART_DATA_GAP] gapMs=" + (gap / 1_000_000)
+                        + " symbol=" + sym + " totalTicksSeen=" + totalTicksSeen.get());
+            }
+        }
 
         if (sym.equals(currentSymbol) && canvas.getWidth() > 0) dirty.set(true);
+    }
+
+    public long getTotalTicksSeen() {
+        return totalTicksSeen.get();
     }
 
     private void startRenderLoop() {
         new AnimationTimer() {
             @Override public void handle(long now) {
-                if (dirty.compareAndSet(true, false)) draw();
+                if (lastPulseNanos != 0L) {
+                    long gap = now - lastPulseNanos;
+                    if (gap > PULSE_GAP_WARN_NANOS) {
+                        diagLog.accept("[CHART_HICCUP] pulseGapMs=" + (gap / 1_000_000)
+                                + " symbol=" + currentSymbol
+                                + " totalTicksSeen=" + totalTicksSeen.get());
+                    }
+                }
+                lastPulseNanos = now;
+
+                String sym = currentSymbol;
+                Long lastTick = (sym == null) ? null : lastTickNanosBySymbol.get(sym);
+                boolean stale = (lastTick == null) || (now - lastTick > TICK_GAP_WARN_NANOS);
+                if (stale != staleIndicatorShown) {
+                    staleIndicatorShown = stale;
+                    dirty.set(true);
+                }
+
+                if (dirty.compareAndSet(true, false)) {
+                    long t0 = System.nanoTime();
+                    draw();
+                    long drawNanos = System.nanoTime() - t0;
+                    if (drawNanos > DRAW_DURATION_WARN_NANOS) {
+                        diagLog.accept("[CHART_SLOW_DRAW] drawMs=" + (drawNanos / 1_000_000)
+                                + " symbol=" + currentSymbol
+                                + " totalTicksSeen=" + totalTicksSeen.get());
+                    }
+                }
             }
         }.start();
     }
@@ -359,6 +401,14 @@ public final class TickChartView implements TickStatsSink, Resetable {
         GraphicsContext g = canvas.getGraphicsContext2D();
         g.clearRect(0, 0, w, h);
         if (w <= 0 || h <= 0) return;
+
+        if (staleIndicatorShown) {
+            g.setStroke(Color.web("#dc2626"));
+            g.setLineWidth(4);
+            g.strokeRect(2, 2, w - 4, h - 4);
+            g.setFill(Color.web("#dc2626"));
+            g.fillText("NO DATA", w / 2 - 30, PAD_TOP + 4);
+        }
 
         String sym = currentSymbol;
         Ring ring = (sym == null) ? null : buffers.get(sym);

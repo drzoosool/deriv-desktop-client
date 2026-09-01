@@ -100,6 +100,9 @@
                         <id>run</id>
                         <configuration>
                             <mainClass>com.zoosool.DerivDesktopClientApp</mainClass>
+                            <options>
+                                <option>-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20M</option>
+                            </options>
                         </configuration>
                     </execution>
 
@@ -109,6 +112,45 @@
                             <mainClass>com.zoosool.DerivDesktopClientApp</mainClass>
                             <options>
                                 <option>-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:5005</option>
+                            </options>
+                        </configuration>
+                    </execution>
+
+                    <!--
+                        Тюнинг рендер-пайплайна JavaFX (Prism/Glass/Quantum), без изменений
+                        в коде — попытка убрать нативные фризы FX-потока за счёт настроек:
+                          - prism.vsync=false     — не ждать vsync перед показом кадра
+                                                    (возможен минорный tearing при панораме графика)
+                          - quantum.multithreaded — рендер и обработка входа/пульса на разных
+                                                    потоках вместо одного
+                        Запуск: mvn javafx:run@tuned
+                    -->
+                    <execution>
+                        <id>tuned</id>
+                        <configuration>
+                            <mainClass>com.zoosool.DerivDesktopClientApp</mainClass>
+                            <options>
+                                <option>-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20M</option>
+                                <option>-Dprism.vsync=false</option>
+                                <option>-Dquantum.multithreaded=true</option>
+                            </options>
+                        </configuration>
+                    </execution>
+
+                    <!--
+                        Диагностика: полностью программный рендер, без GPU (Metal/OpenGL) вообще.
+                        Если после этого фризы FX-потока (CHART_HICCUP / FX_STALL_STACK) пропадают —
+                        подтверждает, что дело в GPU-пайплайне Prism, а не в приложении.
+                        Заметно медленнее и хуже качеством — только для теста, не для постоянной работы.
+                        Запуск: mvn javafx:run@sw
+                    -->
+                    <execution>
+                        <id>sw</id>
+                        <configuration>
+                            <mainClass>com.zoosool.DerivDesktopClientApp</mainClass>
+                            <options>
+                                <option>-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20M</option>
+                                <option>-Dprism.order=sw</option>
                             </options>
                         </configuration>
                     </execution>
