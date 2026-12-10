@@ -1,7 +1,7 @@
 package com.zoosool.state;
 
 import com.zoosool.deriv.DerivTradingService;
-import com.zoosool.enums.TradeMode;
+import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
 import javafx.application.Platform;
@@ -13,16 +13,18 @@ import java.util.List;
 
 public class TradeWindowState {
 
+    public static final String DEFAULT_STAKE = "0.35";
+
     private final BooleanProperty autoTradeEnabled = new SimpleBooleanProperty(false);
-    private final BooleanProperty redirectEnabled  = new SimpleBooleanProperty(false);
     private final BooleanProperty allowEquals = new SimpleBooleanProperty(false);
     private final ObjectProperty<ActiveSymbol> selectedAsset = new SimpleObjectProperty<>(null);
-    private final StringProperty basis    = new SimpleStringProperty("payout");
+    private final StringProperty basis    = new SimpleStringProperty("stake");
     private final IntegerProperty duration = new SimpleIntegerProperty(2);
-    private final StringProperty stake    = new SimpleStringProperty("");
+    private final StringProperty stake    = new SimpleStringProperty(DEFAULT_STAKE);
+    private final ObjectProperty<StakeStepMode> stakeStepMode = new SimpleObjectProperty<>(StakeStepMode.MULTIPLIER);
+    private final StringProperty multiplierCoefficient = new SimpleStringProperty("2.3");
+    private final StringProperty adderCoefficient = new SimpleStringProperty("1");
 
-    // NEW: тип стратегии (радиогруппа), дефолт SNAP
-    private final ObjectProperty<TradeMode> tradeMode = new SimpleObjectProperty<>(TradeMode.SNAP);
 
     // NEW: направление для метронома, дефолт UP; переиспользуем сервисный enum
     private final ObjectProperty<DerivTradingService.Direction> direction =
@@ -42,10 +44,6 @@ public class TradeWindowState {
     public boolean isAutoTradeEnabled() { return autoTradeEnabled.get(); }
     public void setAutoTradeEnabled(boolean v) { autoTradeEnabled.set(v); }
 
-    // redirectEnabled
-    public BooleanProperty redirectEnabledProperty() { return redirectEnabled; }
-    public boolean isRedirectEnabled() { return redirectEnabled.get(); }
-    public void setRedirectEnabled(boolean v) { redirectEnabled.set(v); }
 
     // selectedAsset
     public ObjectProperty<ActiveSymbol> selectedAssetProperty() { return selectedAsset; }
@@ -67,15 +65,21 @@ public class TradeWindowState {
     public String getStake() { return stake.get(); }
     public void setStake(String v) { stake.set(v); }
 
+    public ObjectProperty<StakeStepMode> stakeStepModeProperty() { return stakeStepMode; }
+    public StakeStepMode getStakeStepMode() { return stakeStepMode.get(); }
+    public void setStakeStepMode(StakeStepMode v) { stakeStepMode.set(v); }
+
+    public StringProperty multiplierCoefficientProperty() { return multiplierCoefficient; }
+    public String getMultiplierCoefficient() { return multiplierCoefficient.get(); }
+
+    public StringProperty adderCoefficientProperty() { return adderCoefficient; }
+    public String getAdderCoefficient() { return adderCoefficient.get(); }
+
     // call mode
     public BooleanProperty allowEqualsProperty() { return allowEquals; }
     public boolean isAllowEquals() { return allowEquals.get(); }
     public void setAllowEquals(boolean v) { allowEquals.set(v); }
 
-    // NEW: tradeMode
-    public ObjectProperty<TradeMode> tradeModeProperty() { return tradeMode; }
-    public TradeMode getTradeMode() { return tradeMode.get(); }
-    public void setTradeMode(TradeMode v) { tradeMode.set(v); }
 
     // NEW: direction
     public ObjectProperty<DerivTradingService.Direction> directionProperty() { return direction; }

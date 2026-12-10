@@ -4,7 +4,6 @@ import com.zoosool.analyze.*;
 import com.zoosool.config.DerivAppConfig;
 import com.zoosool.deriv.*;
 import com.zoosool.model.DerivSession;
-import com.zoosool.safari.SafariBridge;
 import com.zoosool.state.TradeWindowState;
 import com.zoosool.window.AppLogView;
 import com.zoosool.window.DerivClientMainWindow;
@@ -49,7 +48,6 @@ public class DerivDesktopClientApp extends Application {
     public void init() {
         DerivAppConfig cfg = DerivAppConfig.load(Path.of("config.deriv.properties"));
         TradeWindowState tradeWindowState = new TradeWindowState();
-        SafariBridge safariBridge = new SafariBridge(tradeWindowState);
 
         appIoExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "app-io");
@@ -73,20 +71,17 @@ public class DerivDesktopClientApp extends Application {
 
         chartView = new TickChartView(tradeWindowState, appLogView.logger());
 
-        StreakFourFixedDurationTradeDecisionMaker noFilterTradeDecisionMaker =
-                new StreakFourFixedDurationTradeDecisionMaker(
-                        trading, balanceHolder, appLogView.logger(), tradeWindowState,
+        MetronomeTradeDecisionMaker metronomeTradeDecisionMaker =
+                new MetronomeTradeDecisionMaker(
+                        trading, tradeWindowState,
                         chartView::setTradeMarker, chartView::clearTradeMarker);
 
         // раздаём снапшот и в статистику, и в график
         FanOutTickStatsSink uiSink = new FanOutTickStatsSink(chartView);
 
-        TickDecisionEngineSink tickDecisionEngineSink = new TickDecisionEngineSink(uiSink, noFilterTradeDecisionMaker);
-        TickStatsCalculatorFactory statsCalcFactory = symbol -> {
-            DefaultTickStatsCalculator calculator = new DefaultTickStatsCalculator(symbol, tickDecisionEngineSink);
-            tickDecisionEngineSink.registerResearchTicks(symbol, calculator::snapshotResearchTicks);
-            return calculator;
-        };
+        TickDecisionEngineSink tickDecisionEngineSink = new TickDecisionEngineSink(uiSink, metronomeTradeDecisionMaker);
+        TickStatsCalculatorFactory statsCalcFactory =
+                symbol -> new DefaultTickStatsCalculator(symbol, tickDecisionEngineSink);
 
         tickEventRouterService = new TickEventRouterService(
                 appLogView.logger(),
@@ -118,9 +113,8 @@ public class DerivDesktopClientApp extends Application {
         derivCurrencyHolder.setCurrency(derivSession.currency());
         derivConnectorHolder.setConnector(connector);
 
-        DerivController derivController = new DerivController(trading, appLogView.logger());
         derivClientMainWindow = new DerivClientMainWindow(
-                derivController, derivSession, appLogView, chartView, tradeWindowState, safariBridge);
+                derivSession, appLogView, chartView, tradeWindowState);
 
         pingScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "app-ping");
@@ -239,6 +233,7 @@ public class DerivDesktopClientApp extends Application {
             scene.getRoot().applyCss();
             scene.getRoot().layout();
             stage.sizeToScene();
+            derivClientMainWindow.releaseTextFocus();
         });
 
         // Periodic ping to keep connection alive + trigger reconnects when disconnected.

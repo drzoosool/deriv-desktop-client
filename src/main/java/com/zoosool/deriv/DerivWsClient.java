@@ -35,6 +35,7 @@ public class DerivWsClient extends WebSocketClient {
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicInteger reqSeq = new AtomicInteger(1);
     private final Map<Integer, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+    private final Map<Integer, String> sentRequests = new ConcurrentHashMap<>();
     private final TickHandler tickHandler;
     private final BalanceHandler balanceHandler;
 
@@ -159,16 +160,30 @@ public class DerivWsClient extends WebSocketClient {
 
             // 1) Complete pending request futures (req_id correlation)
             JsonNode reqIdNode = node.get("req_id");
+            boolean hasError = node.has("error");
+            String sentRequest = null;
+            CompletableFuture<JsonNode> f = null;
+
             if (reqIdNode != null && reqIdNode.isInt()) {
                 int reqId = reqIdNode.asInt();
-                CompletableFuture<JsonNode> f = pending.remove(reqId);
-                if (f != null) {
-                    if (node.has("error")) {
-                        f.completeExceptionally(new RuntimeException(node.get("error").toString()));
-                    } else {
-                        f.complete(node);
-                    }
+                f = pending.remove(reqId);
+                sentRequest = sentRequests.remove(reqId);
+            }
+
+            if (hasError) {
+                ApiErrorConsole.apiError(node, sentRequest);
+            }
+
+            if (f != null) {
+                if (hasError) {
+                    f.completeExceptionally(new DerivApiException(node.get("error").toString()));
+                } else {
+                    f.complete(node);
                 }
+            }
+
+            if (hasError && f == null) {
+                return;
             }
 
             // 2) Handle pushes
@@ -212,6 +227,7 @@ public class DerivWsClient extends WebSocketClient {
         RuntimeException ex = new RuntimeException("Socket closed: " + reason);
         pending.forEach((k, f) -> f.completeExceptionally(ex));
         pending.clear();
+        sentRequests.clear();
 
         if (!authorizeResp.isDone()) {
             authorizeResp.completeExceptionally(ex);
@@ -242,10 +258,15 @@ public class DerivWsClient extends WebSocketClient {
         CompletableFuture<JsonNode> f = new CompletableFuture<>();
         pending.put(reqId, f);
 
+        String payload = req.toString();
+        sentRequests.put(reqId, payload);
+
         try {
-            send(req.toString());
+            send(payload);
         } catch (Exception ex) {
             pending.remove(reqId);
+            sentRequests.remove(reqId);
+            ApiErrorConsole.error("send failed: " + ex + " request=" + payload);
             f.completeExceptionally(ex);
         }
 

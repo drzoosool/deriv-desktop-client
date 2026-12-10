@@ -1,13 +1,11 @@
 package com.zoosool.window;
 
-import com.zoosool.deriv.DerivOperations;
+import com.zoosool.deriv.ApiErrorConsole;
 import com.zoosool.deriv.DerivTradingService;
-import com.zoosool.enums.TradeMode;
+import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
-import com.zoosool.model.Contract;
 import com.zoosool.model.DerivSession;
-import com.zoosool.safari.SafariBridge;
 import com.zoosool.state.TradeWindowState;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
@@ -18,7 +16,9 @@ import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.effect.DropShadow;
+import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.stage.Stage;
@@ -32,10 +32,8 @@ import static javafx.collections.FXCollections.observableArrayList;
 
 public class DerivClientMainWindow {
 
-    private final DerivOperations operations;
     private final AppLogView logView;
     private final TradeWindowState state;
-    private final SafariBridge safariBridge;
 
     /*
      * Главный контейнер.
@@ -67,10 +65,6 @@ public class DerivClientMainWindow {
     private final ComboBox<String> selectorBasis =
             new ComboBox<>(observableArrayList("payout", "stake"));
 
-    private final Button buyButton = new Button("BUY");
-    private final Button sellButton = new Button("SELL");
-    private final Button buySellButton = new Button("BUY/SELL");
-    private final Button buySellSmartButton = new Button("BUY/SELL/s");
 
     private final Button directionButton = new Button("UP");
 
@@ -90,22 +84,16 @@ public class DerivClientMainWindow {
      */
     private static final double CHART_WIDTH = 1000;
 
-    private static final String DURATION_UNIT_T = "t";
-    private static final String DURATION_UNIT_S = "s";
 
 
     public DerivClientMainWindow(
-            DerivOperations operations,
             DerivSession derivSession,
             AppLogView logView,
             TickChartView chartView,
-            TradeWindowState state,
-            SafariBridge safariBridge
+            TradeWindowState state
     ) {
-        this.operations = operations;
         this.logView = logView;
         this.state = state;
-        this.safariBridge = safariBridge;
 
         /*
          * ─────────────────────────────────────────────────────────────
@@ -114,6 +102,12 @@ public class DerivClientMainWindow {
          */
 
         visualArea.setPadding(new Insets(14));
+
+        visualArea.addEventFilter(MouseEvent.MOUSE_PRESSED, e -> {
+            if (!isInsideTextInput(e.getTarget())) {
+                visualArea.requestFocus();
+            }
+        });
         visualArea.setFillHeight(true);
         visualArea.setAlignment(Pos.TOP_LEFT);
 
@@ -370,7 +364,6 @@ public class DerivClientMainWindow {
                         );
                     }
 
-                    safariBridge.redirectIfEnabled();
                 });
 
         if (!activeSymbols.isEmpty()) {
@@ -383,11 +376,10 @@ public class DerivClientMainWindow {
          * Basis selector
          */
 
-        selectorBasis
-                .getSelectionModel()
-                .selectFirst();
+        selectorBasis.setValue(state.getBasis());
 
         selectorBasis.setEditable(false);
+        selectorBasis.setDisable(true);
 
         selectorBasis
                 .valueProperty()
@@ -398,7 +390,7 @@ public class DerivClientMainWindow {
                         selectorBasis.setValue(
                                 oldV != null
                                         ? oldV
-                                        : "payout"
+                                        : "stake"
                         );
 
                     } else if (
@@ -477,6 +469,7 @@ public class DerivClientMainWindow {
          */
 
         stakeField.setPromptText("Stake amount");
+        stakeField.setText(state.getStake());
         stakeField.setPrefHeight(34);
         stakeField.setStyle(inputStyle());
 
@@ -492,18 +485,13 @@ public class DerivClientMainWindow {
         stakeField.setTextFormatter(
                 new TextFormatter<>(change -> {
 
-                    String text = change.getText();
+                    String newText = change.getControlNewText();
 
-                    if (
-                            text != null
-                                    && text.contains(" ")
-                    ) {
-                        change.setText(
-                                text.replace(" ", "")
-                        );
+                    if (newText == null || newText.matches("\\d*\\.?\\d*")) {
+                        return change;
                     }
 
-                    return change;
+                    return null;
                 })
         );
 
@@ -666,69 +654,6 @@ public class DerivClientMainWindow {
         );
 
         /*
-         * Redirect
-         */
-
-        CheckBox redirectCheckBox =
-                new CheckBox("Enable redirect");
-
-        redirectCheckBox.setSelected(
-                state.isRedirectEnabled()
-        );
-
-        redirectCheckBox
-                .selectedProperty()
-                .addListener((obs, oldV, newV) -> {
-
-                    applyCheckBoxStyle(
-                            redirectCheckBox,
-                            newV
-                    );
-
-                    if (
-                            newV !=
-                                    state.isRedirectEnabled()
-                    ) {
-                        state.setRedirectEnabled(newV);
-                    }
-                });
-
-        state.redirectEnabledProperty()
-                .addListener((obs, oldV, newV) -> {
-
-                    if (
-                            newV !=
-                                    redirectCheckBox
-                                            .isSelected()
-                    ) {
-                        Platform.runLater(() -> {
-
-                            redirectCheckBox
-                                    .setSelected(newV);
-
-                            applyCheckBoxStyle(
-                                    redirectCheckBox,
-                                    newV
-                            );
-                        });
-                    }
-
-                    logView.log(
-                            "Redirect: "
-                                    + (
-                                    newV
-                                            ? "ENABLED ✅"
-                                            : "DISABLED ⛔"
-                            )
-                    );
-                });
-
-        applyCheckBoxStyle(
-                redirectCheckBox,
-                redirectCheckBox.isSelected()
-        );
-
-        /*
          * Allow equals
          */
 
@@ -782,26 +707,9 @@ public class DerivClientMainWindow {
                 allowEqualsCheckBox.isSelected()
         );
 
-        /*
-         * ─────────────────────────────────────────────────────────────
-         * BUTTONS
-         * ─────────────────────────────────────────────────────────────
-         */
-
-        HBox buttons = new HBox(
-                10,
-                buySellSmartButton,
-                buySellButton,
-                buyButton,
-                sellButton
-        );
-
-        buttons.setAlignment(Pos.CENTER_LEFT);
-
         HBox checkBoxes = new HBox(
                 16,
                 autoTradeCheckBox,
-                redirectCheckBox,
                 allowEqualsCheckBox
         );
 
@@ -811,97 +719,14 @@ public class DerivClientMainWindow {
          * Strategy
          */
 
-        ToggleGroup modeGroup =
-                new ToggleGroup();
-
-        RadioButton snapRadio =
-                new RadioButton("Snap");
-
-        RadioButton metronomeRadio =
-                new RadioButton("Metronome");
-
-        snapRadio.setToggleGroup(modeGroup);
-        metronomeRadio.setToggleGroup(modeGroup);
-
-        snapRadio.setUserData(
-                TradeMode.SNAP
-        );
-
-        metronomeRadio.setUserData(
-                TradeMode.METRONOME
-        );
-
-        applyRadioStyle(snapRadio);
-        applyRadioStyle(metronomeRadio);
-
-        if (
-                state.getTradeMode()
-                        == TradeMode.METRONOME
-        ) {
-            metronomeRadio.setSelected(true);
-        } else {
-            snapRadio.setSelected(true);
-        }
-
-        modeGroup
-                .selectedToggleProperty()
-                .addListener((obs, oldT, newT) -> {
-
-                    if (newT == null) {
-                        return;
-                    }
-
-                    TradeMode mode =
-                            (TradeMode) newT.getUserData();
-
-                    if (
-                            mode != state.getTradeMode()
-                    ) {
-                        state.setTradeMode(mode);
-
-                        logView.log(
-                                "Trade mode: " + mode
-                        );
-                    }
-                });
-
-        state.tradeModeProperty()
-                .addListener((obs, oldV, newV) -> {
-
-                    if (newV == null) {
-                        return;
-                    }
-
-                    Platform.runLater(() -> {
-
-                        if (
-                                newV ==
-                                        TradeMode.METRONOME
-                                        && !metronomeRadio
-                                        .isSelected()
-                        ) {
-                            metronomeRadio
-                                    .setSelected(true);
-
-                        } else if (
-                                newV ==
-                                        TradeMode.SNAP
-                                        && !snapRadio
-                                        .isSelected()
-                        ) {
-                            snapRadio
-                                    .setSelected(true);
-                        }
-                    });
-                });
-
         applyDirectionButtonStyle(
                 directionButton,
                 state.getDirection()
         );
 
-        directionButton.setPrefHeight(34);
-        directionButton.setMinWidth(90);
+        directionButton.setPrefHeight(56);
+        directionButton.setMinHeight(56);
+        directionButton.setMaxWidth(Double.MAX_VALUE);
 
         directionButton.setOnAction(e -> {
 
@@ -930,31 +755,70 @@ public class DerivClientMainWindow {
                                     newV
                             )
                     );
-
-                    if (state.isAutoTradeEnabled()) {
-                        BigDecimal currentStake = parseStakeOrLog();
-                        if (currentStake != null) {
-                            state.setStake(
-                                    currentStake.add(BigDecimal.ONE).toPlainString()
-                            );
-                        }
-                    }
                 });
 
         Label modeLabel =
-                new Label("Strategy:");
+                new Label("Step:");
 
         modeLabel.setStyle("""
                 -fx-text-fill: rgba(255,255,255,0.78);
                 -fx-font-size: 12px;
                 """);
 
+        ToggleGroup stepGroup = new ToggleGroup();
+
+        RadioButton multiplierRadio = new RadioButton("← × Multiplier");
+        RadioButton adderRadio = new RadioButton("→ + Adder");
+
+        multiplierRadio.setToggleGroup(stepGroup);
+        adderRadio.setToggleGroup(stepGroup);
+        multiplierRadio.setUserData(StakeStepMode.MULTIPLIER);
+        adderRadio.setUserData(StakeStepMode.ADDER);
+        multiplierRadio.setFocusTraversable(false);
+        adderRadio.setFocusTraversable(false);
+
+        applyRadioStyle(multiplierRadio);
+        applyRadioStyle(adderRadio);
+
+        if (state.getStakeStepMode() == StakeStepMode.ADDER) {
+            adderRadio.setSelected(true);
+        } else {
+            multiplierRadio.setSelected(true);
+        }
+
+        stepGroup.selectedToggleProperty()
+                .addListener((obs, oldT, newT) -> {
+                    if (newT == null) {
+                        oldT.setSelected(true);
+                        return;
+                    }
+                    state.setStakeStepMode((StakeStepMode) newT.getUserData());
+                });
+
+        state.stakeStepModeProperty()
+                .addListener((obs, oldV, newV) -> {
+                    if (newV == null) {
+                        return;
+                    }
+                    RadioButton target =
+                            newV == StakeStepMode.ADDER ? adderRadio : multiplierRadio;
+                    if (!target.isSelected()) {
+                        target.setSelected(true);
+                    }
+                });
+
+        TextField multiplierField =
+                coefficientField(state.multiplierCoefficientProperty());
+        TextField adderField =
+                coefficientField(state.adderCoefficientProperty());
+
         HBox strategyRow = new HBox(
-                12,
+                8,
                 modeLabel,
-                snapRadio,
-                metronomeRadio,
-                directionButton
+                multiplierRadio,
+                multiplierField,
+                adderRadio,
+                adderField
         );
 
         strategyRow.setAlignment(
@@ -963,145 +827,9 @@ public class DerivClientMainWindow {
 
         VBox buttonsBox = new VBox(
                 8,
-                buttons,
                 checkBoxes,
                 strategyRow
         );
-
-        styleButtons();
-
-        /*
-         * ─────────────────────────────────────────────────────────────
-         * BUTTON HANDLERS
-         * ─────────────────────────────────────────────────────────────
-         */
-
-        buyButton.setOnAction(e -> {
-
-            Contract contract =
-                    buildContractOrLog();
-
-            if (contract == null) {
-                return;
-            }
-
-            logView.log(
-                    "BUY clicked. stake="
-                            + state.getStake()
-                            + ", asset="
-                            + state
-                            .getSelectedAsset()
-                            .symbol()
-            );
-
-            operations.buy(contract);
-
-            state.setStake("");
-        });
-
-        sellButton.setOnAction(e -> {
-
-            Contract contract =
-                    buildContractOrLog();
-
-            if (contract == null) {
-                return;
-            }
-
-            logView.log(
-                    "SELL clicked. stake="
-                            + state.getStake()
-                            + ", asset="
-                            + state
-                            .getSelectedAsset()
-                            .symbol()
-            );
-
-            operations.sell(contract);
-
-            state.setStake("");
-        });
-
-        buySellButton.setOnAction(e -> {
-
-            Contract contract =
-                    buildContractOrLog();
-
-            if (contract == null) {
-                return;
-            }
-
-            logView.log(
-                    "BUY/SELL clicked. stake="
-                            + state.getStake()
-                            + ", asset="
-                            + state
-                            .getSelectedAsset()
-                            .symbol()
-            );
-
-            operations.buySell(contract);
-
-            state.setStake("");
-        });
-
-        buySellSmartButton.setOnAction(e -> {
-
-            Contract contract =
-                    buildSmartContractOrLog();
-
-            if (contract == null) {
-                return;
-            }
-
-            logView.log(
-                    "BUY/SELL smart clicked. stake="
-                            + state.getStake()
-                            + ", asset="
-                            + state
-                            .getSelectedAsset()
-                            .symbol()
-            );
-
-            operations.buySellS(contract);
-
-            state.setStake("");
-        });
-
-        /*
-         * ─────────────────────────────────────────────────────────────
-         * LOG
-         * ─────────────────────────────────────────────────────────────
-         */
-
-        VBox logBox = new VBox(8);
-
-        logBox.setPadding(
-                new Insets(10)
-        );
-
-        logBox.setStyle("""
-                -fx-background-color: rgba(255,255,255,0.04);
-                -fx-background-radius: 14;
-                -fx-border-radius: 14;
-                -fx-border-color: rgba(255,255,255,0.10);
-                """);
-
-        logBox.getChildren()
-                .add(logView.getNode());
-
-        TitledPane logPane =
-                new TitledPane(
-                        "Log",
-                        logBox
-                );
-
-        logPane.setExpanded(true);
-        logPane.setCollapsible(true);
-
-        logPane.setStyle("""
-                -fx-text-fill: white;
-                """);
 
         /*
          * Card contents
@@ -1174,7 +902,7 @@ public class DerivClientMainWindow {
                         header,
                         balancePanel,
                         card,
-                        logPane
+                        directionButton
                 );
 
         rightColumn.setFillWidth(true);
@@ -1220,7 +948,7 @@ public class DerivClientMainWindow {
 
         HBox.setHgrow(
                 chartHolder,
-                Priority.NEVER
+                Priority.ALWAYS
         );
 
         /*
@@ -1250,27 +978,117 @@ public class DerivClientMainWindow {
          * ─────────────────────────────────────────────────────────────
          */
 
-        buyButton.setFocusTraversable(false);
-        sellButton.setFocusTraversable(false);
-        buySellButton.setFocusTraversable(false);
-        buySellSmartButton.setFocusTraversable(false);
         directionButton.setFocusTraversable(false);
 
         autoTradeCheckBox.setFocusTraversable(false);
-        redirectCheckBox.setFocusTraversable(false);
         allowEqualsCheckBox.setFocusTraversable(false);
 
-        snapRadio.setFocusTraversable(false);
-        metronomeRadio.setFocusTraversable(false);
 
         selectorCurrentAsset.setFocusTraversable(false);
         selectorBasis.setFocusTraversable(false);
         selectorDurationTicks.setFocusTraversable(false);
+
+        visualArea.sceneProperty().addListener((obsScene, oldScene, newScene) -> {
+            if (newScene == null) return;
+            newScene.windowProperty().addListener((obsWin, oldWin, newWin) -> {
+                if (newWin instanceof Stage st) {
+                    installFullscreenChartGuard(st);
+                }
+            });
+        });
+    }
+
+    /*
+     * ─────────────────────────────────────────────────────────────
+     * Полноэкранный режим только с открытым графиком:
+     *  - развернуть в полный экран без открытого графика нельзя
+     *    (разворот тут же откатывается);
+     *  - пока в полном экране — кнопка графика заблокирована,
+     *    закрыть график нельзя;
+     *  - выход из полного экрана сам закрывает график.
+     * ─────────────────────────────────────────────────────────────
+     */
+    private void installFullscreenChartGuard(Stage stage) {
+        stage.maximizedProperty().addListener((obs, wasMax, isMax) ->
+                onFullscreenLikeChanged(stage, isMax));
+        stage.fullScreenProperty().addListener((obs, wasFs, isFs) ->
+                onFullscreenLikeChanged(stage, isFs));
+    }
+
+    private void onFullscreenLikeChanged(Stage stage, boolean entering) {
+        if (entering) {
+            if (!chartVisible) {
+                Platform.runLater(() -> {
+                    stage.setMaximized(false);
+                    stage.setFullScreen(false);
+                });
+                return;
+            }
+            chartToggleButton.setDisable(true);
+        } else {
+            chartToggleButton.setDisable(false);
+
+            if (chartVisible) {
+                chartVisible = false;
+                hideChart();
+                chartToggleButton.setText("📈 Chart");
+                visualArea.requestLayout();
+                Platform.runLater(this::fitStageToContentKeepingRightEdge);
+            }
+        }
     }
 
 
     public Parent getVisualArea() {
         return visualArea;
+    }
+
+    public void releaseTextFocus() {
+        visualArea.requestFocus();
+    }
+
+    private static int assetShiftFor(KeyEvent e) {
+        String text = e.getText() == null ? "" : e.getText().toLowerCase();
+
+        if (e.getCode() == KeyCode.CLOSE_BRACKET || text.equals("ъ")) {
+            return -1;
+        }
+
+        if (e.getCode() == KeyCode.BACK_SLASH || text.equals("ё")) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    private void shiftCurrentAsset(int delta) {
+        List<ActiveSymbol> items = selectorCurrentAsset.getItems();
+        if (items.isEmpty()) {
+            return;
+        }
+
+        int current = items.indexOf(selectorCurrentAsset.getValue());
+        int next = current < 0
+                ? 0
+                : Math.floorMod(current + delta, items.size());
+
+        selectorCurrentAsset.setValue(items.get(next));
+    }
+
+    private boolean isTextInputFocused() {
+        Scene scene = visualArea.getScene();
+        return scene != null && scene.getFocusOwner() instanceof TextInputControl;
+    }
+
+    private static boolean isInsideTextInput(Object target) {
+        Node node = target instanceof Node n ? n : null;
+        while (node != null) {
+            if (node instanceof TextInputControl) {
+                return true;
+            }
+            node = node.getParent();
+        }
+        return false;
     }
 
 
@@ -1316,7 +1134,7 @@ public class DerivClientMainWindow {
 
         chartHolder.setMinWidth(CHART_WIDTH);
         chartHolder.setPrefWidth(CHART_WIDTH);
-        chartHolder.setMaxWidth(CHART_WIDTH);
+        chartHolder.setMaxWidth(Double.MAX_VALUE);
 
         /*
          * Сначала managed, затем visible.
@@ -1430,9 +1248,23 @@ public class DerivClientMainWindow {
 
     public void handleHotkey(KeyEvent e) {
 
+        int assetShift = assetShiftFor(e);
+
+        if (assetShift != 0) {
+
+            if (isTextInputFocused()) {
+                return;
+            }
+
+            shiftCurrentAsset(assetShift);
+
+            e.consume();
+            return;
+        }
+
         switch (e.getCode()) {
 
-            case UP -> {
+            case UP, PAGE_UP -> {
 
                 state.setDirection(
                         DerivTradingService.Direction.UP
@@ -1442,10 +1274,12 @@ public class DerivClientMainWindow {
                         "Direction: UP (key)"
                 );
 
+                stepStakeOnArrow(e.getCode() == KeyCode.PAGE_UP);
+
                 e.consume();
             }
 
-            case DOWN -> {
+            case DOWN, PAGE_DOWN -> {
 
                 state.setDirection(
                         DerivTradingService.Direction.DOWN
@@ -1454,6 +1288,51 @@ public class DerivClientMainWindow {
                 logView.log(
                         "Direction: DOWN (key)"
                 );
+
+                stepStakeOnArrow(e.getCode() == KeyCode.PAGE_DOWN);
+
+                e.consume();
+            }
+
+            case ESCAPE -> {
+
+                if (stakeField.isFocused()) {
+                    releaseTextFocus();
+                    e.consume();
+                }
+            }
+
+            case LEFT -> {
+
+                if (isTextInputFocused()) {
+                    return;
+                }
+
+                state.setStakeStepMode(StakeStepMode.MULTIPLIER);
+
+                e.consume();
+            }
+
+            case RIGHT -> {
+
+                if (isTextInputFocused()) {
+                    return;
+                }
+
+                state.setStakeStepMode(StakeStepMode.ADDER);
+
+                e.consume();
+            }
+
+            case SHIFT -> {
+
+                if (isTextInputFocused()) {
+                    return;
+                }
+
+                state.setStake(TradeWindowState.DEFAULT_STAKE);
+
+                logView.log("Stake reset to " + TradeWindowState.DEFAULT_STAKE + " (key)");
 
                 e.consume();
             }
@@ -1482,94 +1361,101 @@ public class DerivClientMainWindow {
         }
     }
 
+    private void stepStakeOnArrow(boolean force) {
+
+        if (!force && !state.isAutoTradeEnabled()) {
+            return;
+        }
+
+        BigDecimal currentStake = parseStakeOrLog();
+
+        if (currentStake == null) {
+            return;
+        }
+
+        StakeStepMode mode = state.getStakeStepMode();
+        boolean adder = mode == StakeStepMode.ADDER;
+
+        String rawCoefficient = adder
+                ? state.getAdderCoefficient()
+                : state.getMultiplierCoefficient();
+
+        BigDecimal coefficient = parseCoefficient(rawCoefficient);
+
+        if (coefficient == null) {
+            ApiErrorConsole.error(
+                    "stake step skipped: invalid " + mode + " coefficient '" + rawCoefficient + "'"
+            );
+            return;
+        }
+
+        BigDecimal nextStake =
+                (adder
+                        ? currentStake.add(coefficient)
+                        : currentStake.multiply(coefficient))
+                        .setScale(2, RoundingMode.CEILING);
+
+        state.setStake(nextStake.toPlainString());
+
+        logView.log(
+                "Stake " + (adder ? "+" : "x") + coefficient.toPlainString()
+                        + ": " + currentStake.toPlainString()
+                        + " -> " + nextStake.toPlainString()
+        );
+    }
+
+    private static BigDecimal parseCoefficient(String raw) {
+
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+
+        try {
+            BigDecimal v = new BigDecimal(raw.trim().replace(',', '.'));
+            return v.signum() > 0 ? v : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private TextField coefficientField(javafx.beans.property.StringProperty property) {
+
+        TextField field = new TextField(property.get());
+
+        field.setPrefWidth(64);
+        field.setPrefHeight(34);
+        field.setStyle(inputStyle());
+
+        field.setTextFormatter(
+                new TextFormatter<>(change ->
+                        change.getControlNewText().matches("\\d*([.,]\\d*)?")
+                                ? change
+                                : null
+                )
+        );
+
+        field.textProperty().bindBidirectional(property);
+
+        return field;
+    }
+
+    private static void applyRadioStyle(
+            RadioButton radioButton
+    ) {
+
+        radioButton.setStyle("""
+                -fx-text-fill: rgba(255,255,255,0.85);
+                -fx-font-size: 12px;
+                -fx-mark-color: black;
+                """);
+    }
+
 
     /*
      * ═════════════════════════════════════════════════════════════════
      * CONTRACT
      * ═════════════════════════════════════════════════════════════════
      */
-
-    private Contract buildContractOrLog() {
-
-        BigDecimal stake =
-                parseStakeOrLog();
-
-        if (stake == null) {
-            return null;
-        }
-
-        ActiveSymbol asset =
-                state.getSelectedAsset();
-
-        if (asset == null) {
-
-            logView.log(
-                    "Current asset is not selected"
-            );
-
-            return null;
-        }
-
-        return new Contract(
-                asset.symbol(),
-                stake,
-                state.getDuration(),
-                state.getDuration() > 10
-                        ? DURATION_UNIT_S
-                        : DURATION_UNIT_T,
-                state.getBasis(),
-                state.isAllowEquals()
-        );
-    }
-
-
-    private Contract buildSmartContractOrLog() {
-
-        BigDecimal stake =
-                parseStakeOrLog();
-
-        if (stake == null) {
-            return null;
-        }
-
-        ActiveSymbol asset =
-                state.getSelectedAsset();
-
-        if (asset == null) {
-
-            logView.log(
-                    "Current asset is not selected"
-            );
-
-            return null;
-        }
-
-        int sec =
-                java.time.LocalDateTime
-                        .now()
-                        .getSecond();
-
-        int remaining =
-                59 - sec;
-
-        int duration =
-                (remaining & 1) == 1
-                        ? remaining
-                        : Math.max(
-                        1,
-                        remaining - 1
-                );
-
-        return new Contract(
-                asset.symbol(),
-                stake,
-                duration,
-                DURATION_UNIT_S,
-                state.getBasis(),
-                state.isAllowEquals()
-        );
-    }
-
 
     private BigDecimal parseStakeOrLog() {
 
@@ -1661,18 +1547,6 @@ public class DerivClientMainWindow {
     }
 
 
-    private static void applyRadioStyle(
-            RadioButton radioButton
-    ) {
-
-        radioButton.setStyle("""
-                -fx-text-fill: rgba(255,255,255,0.85);
-                -fx-font-size: 12px;
-                -fx-mark-color: black;
-                """);
-    }
-
-
     private static void applyDirectionButtonStyle(
             Button button,
             DerivTradingService.Direction direction
@@ -1692,72 +1566,19 @@ public class DerivClientMainWindow {
                 -fx-background-color: %s;
                 -fx-text-fill: white;
                 -fx-font-weight: 800;
-                -fx-background-radius: 12;
-                -fx-padding: 8 14 8 14;
+                -fx-font-size: 20px;
+                -fx-background-radius: 14;
+                -fx-padding: 10 14 10 14;
                 -fx-cursor: hand;
+                -fx-effect: dropshadow(gaussian, %s, 16, 0.2, 0, 4);
                 """.formatted(
                 up
                         ? "#22c55e"
-                        : "#ef4444"
+                        : "#ef4444",
+                up
+                        ? "rgba(34,197,94,0.45)"
+                        : "rgba(239,68,68,0.45)"
         ));
-    }
-
-
-    private void styleButtons() {
-
-        stylePrimary(
-                buySellSmartButton,
-                "#7c3aaa"
-        );
-
-        stylePrimary(
-                buySellButton,
-                "#7c3aed"
-        );
-
-        stylePrimary(
-                buyButton,
-                "#22c55e"
-        );
-
-        stylePrimary(
-                sellButton,
-                "#ef4444"
-        );
-
-        buySellSmartButton.setPrefHeight(36);
-        buySellButton.setPrefHeight(36);
-        buyButton.setPrefHeight(36);
-        sellButton.setPrefHeight(36);
-
-        buySellSmartButton.setMinWidth(120);
-        buySellButton.setMinWidth(120);
-        buyButton.setMinWidth(90);
-        sellButton.setMinWidth(90);
-    }
-
-
-    private void stylePrimary(
-            Button button,
-            String color
-    ) {
-
-        button.setStyle("""
-                -fx-background-color: %s;
-                -fx-text-fill: white;
-                -fx-font-weight: 800;
-                -fx-background-radius: 12;
-                -fx-padding: 8 14 8 14;
-                -fx-cursor: hand;
-                """.formatted(color));
-
-        button.setOnMouseEntered(
-                e -> button.setOpacity(0.92)
-        );
-
-        button.setOnMouseExited(
-                e -> button.setOpacity(1.0)
-        );
     }
 
 

@@ -209,18 +209,20 @@ public final class DefaultDerivConnector implements DerivConnector {
 
         ConnectionState st = state.get();
         if (st != ConnectionState.CONNECTED) {
+            ApiErrorConsole.error("not sent, connection " + st + " request=" + req);
             return CompletableFuture.failedFuture(new IllegalStateException("Not connected: " + st));
         }
 
         DerivWsClient cur = this.ws;
         if (cur == null || !cur.isOpen()) {
+            ApiErrorConsole.error("not sent, WS is not open request=" + req);
             invalidate(new IllegalStateException("WS is not open"), "sendRequest/open-check");
             return CompletableFuture.failedFuture(new IllegalStateException("WS is not open"));
         }
 
         CompletableFuture<JsonNode> f = cur.sendRequest(req);
         return f.whenComplete((resp, ex) -> {
-            if (ex != null) {
+            if (ex != null && !(unwrap(ex) instanceof DerivApiException)) {
                 invalidate(ex, "sendRequest");
             }
         });
@@ -273,5 +275,14 @@ public final class DefaultDerivConnector implements DerivConnector {
 
         session = null;
         ws = null;
+    }
+
+    private static Throwable unwrap(Throwable ex) {
+        Throwable t = ex;
+        while ((t instanceof java.util.concurrent.CompletionException
+                || t instanceof java.util.concurrent.ExecutionException) && t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t;
     }
 }

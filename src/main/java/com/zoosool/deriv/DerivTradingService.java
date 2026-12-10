@@ -297,9 +297,11 @@ public final class DerivTradingService {
     private CompletableFuture<BuyAck> buyAck(String contractType, Contract contract) {
         try {
             if (derivCurrencyHolder.getCurrency().isEmpty()) {
+                ApiErrorConsole.error("buy " + contractType + " not sent: currency not set");
                 return CompletableFuture.failedFuture(new IllegalStateException("Currency not set"));
             }
             if (connectorHolder.getConnector().isEmpty()) {
+                ApiErrorConsole.error("buy " + contractType + " not sent: connector not set");
                 return CompletableFuture.failedFuture(new IllegalStateException("Deriv connector not set"));
             }
 
@@ -323,6 +325,7 @@ public final class DerivTradingService {
 
             return ws().sendRequest(buy).thenApply(this::extractBuyAck);
         } catch (Throwable t) {
+            ApiErrorConsole.error("buy " + contractType + " not sent: " + t);
             return CompletableFuture.failedFuture(t);
         }
     }
