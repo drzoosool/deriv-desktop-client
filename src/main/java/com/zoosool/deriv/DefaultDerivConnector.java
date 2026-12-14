@@ -15,6 +15,12 @@ import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public final class DefaultDerivConnector implements DerivConnector {
@@ -28,8 +34,21 @@ public final class DefaultDerivConnector implements DerivConnector {
     private final TickHandler tickHandler;
     private final BalanceHandler balanceHandler;
 
+    private static final long[] RECONNECT_BACKOFF_MILLIS = {0, 1_000, 2_000, 4_000, 8_000, 15_000};
+    private static final long RECONNECT_JITTER_MILLIS = 250;
+    private static final long AUTHORIZE_TIMEOUT_SECONDS = 10;
+    private static final long CONNECT_STEP_TIMEOUT_SECONDS = 15;
+
     private final ObjectMapper mapper = new ObjectMapper();
     private final Object swapLock = new Object();
+
+    private final ScheduledExecutorService reconnectScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "deriv-reconnect");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
+    private final AtomicInteger reconnectAttempt = new AtomicInteger(0);
 
     private volatile DerivWsClient ws;
     private volatile DerivSession session;
@@ -120,29 +139,36 @@ public final class DefaultDerivConnector implements DerivConnector {
             }
             derivConnection = DerivWebSocketClientFactory.getClient(cfg, log, tickHandler, balanceHandler);
         } catch (Throwable ex) {
-            connectingFuture = null;
-            if (state.get() != ConnectionState.CLOSED) {
-                state.set(ConnectionState.DISCONNECTED, "connect/fail");
-            }
-            f.completeExceptionally(ex);
+            onConnectFailed(f, ex);
             return;
         }
 
         final DerivWsClient wsLocal = derivConnection.ws();
         try {
-            wsLocal.setDisconnectListener((where, ex) -> invalidate(ex, "ws/" + where));
+            wsLocal.setDisconnectListener((where, ex) -> {
+                if (wsLocal == this.ws) {
+                    invalidate(ex, "ws/" + where);
+                }
+            });
             wsLocal.connect();
 
-            DerivSession newSession = wsLocal.authorized()
-                    .thenCompose(ignored ->
-                            loadActiveSymbols(wsLocal)
-                                    .thenApply(list -> new DerivSession(derivConnection.currency(), list)))
+            wsLocal.authorized().copy()
+                    .orTimeout(AUTHORIZE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .join();
+
+            DerivSession newSession = loadActiveSymbols(wsLocal)
+                    .thenApply(list -> new DerivSession(derivConnection.currency(), list))
+                    .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .join();
 
             tickHandler.onReconnect("connect/new-session");
 
-            tickSubscriptions.subscribeAll(wsLocal, newSession.stepIndices()).join();
-            derivBalanceSubscriptionsService.subscribe(wsLocal).join();
+            tickSubscriptions.subscribeAll(wsLocal, newSession.stepIndices())
+                    .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .join();
+            derivBalanceSubscriptionsService.subscribe(wsLocal)
+                    .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .join();
 
             DerivWsClient oldWs;
             synchronized (swapLock) {
@@ -156,17 +182,54 @@ public final class DefaultDerivConnector implements DerivConnector {
             }
 
             connectingFuture = null;
-            state.set(ConnectionState.CONNECTED, "connect/success");
+            if (!state.compareAndSet(ConnectionState.CONNECTING, ConnectionState.CONNECTED, "connect/success")) {
+                try { wsLocal.close(); } catch (Exception ignore) {}
+                f.completeExceptionally(new IllegalStateException("Connector state changed during connect: " + state.get()));
+                return;
+            }
+            reconnectAttempt.set(0);
             f.complete(newSession);
+
+            if (!wsLocal.isOpen()) {
+                invalidate(new IllegalStateException("WS closed right after connect"), "connect/closed-after-success");
+            }
 
         } catch (Throwable ex) {
             try { wsLocal.close(); } catch (Exception ignore) {}
+            onConnectFailed(f, ex);
+        }
+    }
 
-            connectingFuture = null;
-            if (state.get() != ConnectionState.CLOSED) {
-                state.set(ConnectionState.DISCONNECTED, "connect/fail");
-            }
-            f.completeExceptionally(ex);
+    private void onConnectFailed(CompletableFuture<DerivSession> f, Throwable ex) {
+        connectingFuture = null;
+        if (state.get() != ConnectionState.CLOSED) {
+            state.set(ConnectionState.DISCONNECTED, "connect/fail");
+            reconnectAttempt.incrementAndGet();
+            log.accept("❗ connect failed: " + unwrap(ex));
+            scheduleReconnect("connect/fail");
+        }
+        f.completeExceptionally(ex);
+    }
+
+    private void scheduleReconnect(String reason) {
+        if (state.get() == ConnectionState.CLOSED) return;
+        if (!reconnectScheduled.compareAndSet(false, true)) return;
+
+        int attempt = reconnectAttempt.get();
+        long base = RECONNECT_BACKOFF_MILLIS[Math.min(attempt, RECONNECT_BACKOFF_MILLIS.length - 1)];
+        long delay = base + ThreadLocalRandom.current().nextLong(RECONNECT_JITTER_MILLIS + 1);
+
+        log.accept("🔁 reconnect scheduled in " + delay + "ms attempt=" + (attempt + 1) + " reason=" + reason);
+
+        try {
+            reconnectScheduler.schedule(() -> {
+                reconnectScheduled.set(false);
+                if (state.get() == ConnectionState.DISCONNECTED) {
+                    ping().exceptionally(e -> null);
+                }
+            }, delay, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            reconnectScheduled.set(false);
         }
     }
 
@@ -248,6 +311,8 @@ public final class DefaultDerivConnector implements DerivConnector {
         if (cur != null) {
             try { cur.close(); } catch (Exception ignore) {}
         }
+
+        scheduleReconnect("invalidate/" + where);
     }
 
     @Override
@@ -272,6 +337,8 @@ public final class DefaultDerivConnector implements DerivConnector {
         if (cur != null) {
             try { cur.close(); } catch (Exception ignore) {}
         }
+
+        reconnectScheduler.shutdownNow();
 
         session = null;
         ws = null;

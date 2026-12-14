@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -31,6 +33,8 @@ import java.util.function.Consumer;
  * не доказывает, что req_id работает. Проверять на первом же запросе-с-ответом.
  */
 public class DerivWsClient extends WebSocketClient {
+
+    private static final long REQUEST_TIMEOUT_SECONDS = 30;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicInteger reqSeq = new AtomicInteger(1);
@@ -260,6 +264,15 @@ public class DerivWsClient extends WebSocketClient {
 
         String payload = req.toString();
         sentRequests.put(reqId, payload);
+
+        f.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .whenComplete((resp, ex) -> {
+                    if (ex instanceof TimeoutException) {
+                        pending.remove(reqId);
+                        sentRequests.remove(reqId);
+                        ApiErrorConsole.error("request timeout " + REQUEST_TIMEOUT_SECONDS + "s request=" + payload);
+                    }
+                });
 
         try {
             send(payload);

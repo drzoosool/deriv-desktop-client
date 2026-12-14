@@ -2,6 +2,7 @@ package com.zoosool.window;
 
 import com.zoosool.analyze.Resetable;
 import com.zoosool.analyze.TickStatsSink;
+import com.zoosool.enums.ChartChannel;
 import com.zoosool.model.MaPoint;
 import com.zoosool.model.TickStatsSnapshot;
 import com.zoosool.state.TradeWindowState;
@@ -12,6 +13,7 @@ import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.layout.Pane;
 import javafx.scene.paint.Color;
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,11 +28,15 @@ public final class TickChartView implements TickStatsSink, Resetable {
 
     private static final double PAD_TOP = 14, PAD_BOTTOM = 22, PAD_LEFT = 26, PAD_RIGHT = 58;
 
-    private static final double PX_PER_TICK_DEFAULT = 6.0;
+    private static final double PX_PER_TICK_DEFAULT = 2.2;
     private static final double PX_PER_TICK_MIN = 1.5;
     private static final double PX_PER_TICK_MAX = 40.0;
 
-    private static final double Y_ZOOM_DEFAULT = 1.0;
+    private static final double Y_ZOOM_DEFAULT = 0.4;
+    private static final double CHANNEL_K = 2.0;
+    private static final int BAND_SMOOTH_SPAN = 5;
+    private static final double CHANNEL_FILL_ALPHA = 0.08;
+    private static final double CHANNEL_LINE_ALPHA = 0.5;
     private static final double Y_ZOOM_MIN = 0.3;
     private static final double Y_ZOOM_MAX = 20.0;
 
@@ -123,6 +129,7 @@ public final class TickChartView implements TickStatsSink, Resetable {
             dirty.set(true);
         });
         state.selectedMaPeriodProperty().addListener((o, a, b) -> dirty.set(true));
+        state.enabledChannels().addListener((javafx.collections.SetChangeListener<ChartChannel>) c -> dirty.set(true));
 
         var sel = state.getSelectedAsset();
         this.currentSymbol = (sel == null) ? null : sel.symbol();
@@ -458,6 +465,8 @@ public final class TickChartView implements TickStatsSink, Resetable {
         // пикселей на единицу цены при yZoom=1: plotH/range; c зумом умножаем
         double pxPerPrice = (plotH / range) * yZoom;
 
+        drawChannels(g, price, from, to, state.getSelectedMaPeriod(), baseX, plotCY, mid, pxPerPrice);
+
         // ── линия цены ────────────────────────────────────────────────
         g.setStroke(Color.web("#111111"));
         g.setLineWidth(1.4);
@@ -518,6 +527,174 @@ public final class TickChartView implements TickStatsSink, Resetable {
         g.fillText(info, PAD_LEFT + 2, PAD_TOP);
 
         drawSliders(g);
+    }
+
+    private void drawChannels(GraphicsContext g, double[] price, int from, int to, int period,
+                              double baseX, double plotCY, double mid, double pxPerPrice) {
+        if (period < 2 || state.enabledChannels().isEmpty()) return;
+        for (ChartChannel channel : ChartChannel.values()) {
+            if (!state.isChannelEnabled(channel)) continue;
+            double[][] band = switch (channel) {
+                case BB -> bollinger(price, to, period);
+                case EMA_BB -> emaBollinger(price, to, period);
+                case SMOOTH_BB -> smoothBand(bollinger(price, to, period), to, BAND_SMOOTH_SPAN);
+                case KELTNER -> keltner(price, to, period);
+                case LINREG -> linReg(price, to, period);
+                case DONCHIAN -> donchian(price, to, period);
+            };
+            drawBand(g, band[0], band[1], from, to, Color.web(channel.color()), baseX, plotCY, mid, pxPerPrice);
+        }
+    }
+
+    private void drawBand(GraphicsContext g, double[] upper, double[] lower, int from, int to, Color color,
+                          double baseX, double plotCY, double mid, double pxPerPrice) {
+        int start = from;
+        while (start < to && (Double.isNaN(upper[start]) || Double.isNaN(lower[start]))) start++;
+        int count = to - start;
+        if (count < 2) return;
+
+        double[] xs = new double[count * 2];
+        double[] ys = new double[count * 2];
+        for (int k = 0; k < count; k++) {
+            int i = start + k;
+            double x = baseX + (i - from) * pxPerTick;
+            xs[k] = x;
+            ys[k] = plotCY - (upper[i] - mid) * pxPerPrice + yPan;
+            xs[count * 2 - 1 - k] = x;
+            ys[count * 2 - 1 - k] = plotCY - (lower[i] - mid) * pxPerPrice + yPan;
+        }
+
+        g.setFill(Color.color(color.getRed(), color.getGreen(), color.getBlue(), CHANNEL_FILL_ALPHA));
+        g.fillPolygon(xs, ys, count * 2);
+
+        g.setStroke(Color.color(color.getRed(), color.getGreen(), color.getBlue(), CHANNEL_LINE_ALPHA));
+        g.setLineWidth(1.0);
+        g.strokePolyline(Arrays.copyOfRange(xs, 0, count), Arrays.copyOfRange(ys, 0, count), count);
+        g.strokePolyline(Arrays.copyOfRange(xs, count, count * 2), Arrays.copyOfRange(ys, count, count * 2), count);
+    }
+
+    private static double[][] emptyBand(int n) {
+        double[] up = new double[n];
+        double[] lo = new double[n];
+        Arrays.fill(up, Double.NaN);
+        Arrays.fill(lo, Double.NaN);
+        return new double[][]{up, lo};
+    }
+
+    private static double[][] bollinger(double[] price, int n, int period) {
+        double[][] band = emptyBand(n);
+        for (int i = period - 1; i < n; i++) {
+            double sum = 0;
+            for (int j = i - period + 1; j <= i; j++) sum += price[j];
+            double mean = sum / period;
+            double sq = 0;
+            for (int j = i - period + 1; j <= i; j++) {
+                double d = price[j] - mean;
+                sq += d * d;
+            }
+            double sd = Math.sqrt(sq / period);
+            band[0][i] = mean + CHANNEL_K * sd;
+            band[1][i] = mean - CHANNEL_K * sd;
+        }
+        return band;
+    }
+
+    private static double[][] emaBollinger(double[] price, int n, int period) {
+        double[][] band = emptyBand(n);
+        if (n == 0) return band;
+        double alpha = 2.0 / (period + 1);
+        double ema = price[0];
+        double var = 0;
+        for (int i = 1; i < n; i++) {
+            double diff = price[i] - ema;
+            double incr = alpha * diff;
+            ema += incr;
+            var = (1 - alpha) * (var + diff * incr);
+            if (i >= period - 1) {
+                double sd = Math.sqrt(var);
+                band[0][i] = ema + CHANNEL_K * sd;
+                band[1][i] = ema - CHANNEL_K * sd;
+            }
+        }
+        return band;
+    }
+
+    private static double[][] smoothBand(double[][] src, int n, int span) {
+        double[][] band = emptyBand(n);
+        double alpha = 2.0 / (span + 1);
+        double up = Double.NaN, lo = Double.NaN;
+        for (int i = 0; i < n; i++) {
+            if (Double.isNaN(src[0][i])) continue;
+            if (Double.isNaN(up)) {
+                up = src[0][i];
+                lo = src[1][i];
+            } else {
+                up += alpha * (src[0][i] - up);
+                lo += alpha * (src[1][i] - lo);
+            }
+            band[0][i] = up;
+            band[1][i] = lo;
+        }
+        return band;
+    }
+
+    private static double[][] keltner(double[] price, int n, int period) {
+        double[][] band = emptyBand(n);
+        if (n == 0) return band;
+        double alpha = 2.0 / (period + 1);
+        double ema = price[0];
+        double atr = 0;
+        for (int i = 1; i < n; i++) {
+            ema += alpha * (price[i] - ema);
+            double tr = Math.abs(price[i] - price[i - 1]);
+            atr = (i == 1) ? tr : atr + alpha * (tr - atr);
+            if (i >= period - 1) {
+                band[0][i] = ema + CHANNEL_K * atr;
+                band[1][i] = ema - CHANNEL_K * atr;
+            }
+        }
+        return band;
+    }
+
+    private static double[][] linReg(double[] price, int n, int period) {
+        double[][] band = emptyBand(n);
+        double xMean = (period - 1) / 2.0;
+        double sxx = 0;
+        for (int k = 0; k < period; k++) sxx += (k - xMean) * (k - xMean);
+        for (int i = period - 1; i < n; i++) {
+            int s = i - period + 1;
+            double yMean = 0;
+            for (int k = 0; k < period; k++) yMean += price[s + k];
+            yMean /= period;
+            double sxy = 0;
+            for (int k = 0; k < period; k++) sxy += (k - xMean) * (price[s + k] - yMean);
+            double slope = sxy / sxx;
+            double intercept = yMean - slope * xMean;
+            double sq = 0;
+            for (int k = 0; k < period; k++) {
+                double r = price[s + k] - (intercept + slope * k);
+                sq += r * r;
+            }
+            double sd = Math.sqrt(sq / period);
+            double end = intercept + slope * (period - 1);
+            band[0][i] = end + CHANNEL_K * sd;
+            band[1][i] = end - CHANNEL_K * sd;
+        }
+        return band;
+    }
+
+    private static double[][] donchian(double[] price, int n, int period) {
+        double[][] band = emptyBand(n);
+        for (int i = period - 1; i < n; i++) {
+            double hi = -Double.MAX_VALUE, lo = Double.MAX_VALUE;
+            for (int j = i - period + 1; j <= i; j++) {
+                if (price[j] > hi) hi = price[j];
+                if (price[j] < lo) lo = price[j];
+            }
+            band[0][i] = hi;
+            band[1][i] = lo;
+        }
+        return band;
     }
 
     private void drawSliders(GraphicsContext g) {

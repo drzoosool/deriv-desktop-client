@@ -2,6 +2,7 @@ package com.zoosool.window;
 
 import com.zoosool.deriv.ApiErrorConsole;
 import com.zoosool.deriv.DerivTradingService;
+import com.zoosool.enums.ChartChannel;
 import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
@@ -200,7 +201,45 @@ public class DerivClientMainWindow {
             }
         });
 
-        header.getChildren().addAll(title, badge, chartToggleButton, maLabel, maSelector, status);
+        FlowPane channelBoxes = new FlowPane(14, 8);
+        for (ChartChannel channel : ChartChannel.values()) {
+            CheckBox cb = new CheckBox(channel.label());
+            cb.setSelected(state.isChannelEnabled(channel));
+            cb.setFocusTraversable(false);
+            Region swatch = new Region();
+            swatch.setMinSize(10, 10);
+            swatch.setPrefSize(10, 10);
+            swatch.setMaxSize(10, 10);
+            swatch.setStyle("-fx-background-color: " + channel.color() + "; -fx-background-radius: 2;");
+            cb.setGraphic(swatch);
+            applyCheckBoxStyle(cb, cb.isSelected());
+            cb.selectedProperty().addListener((obs, oldV, newV) -> {
+                applyCheckBoxStyle(cb, newV);
+                state.setChannelEnabled(channel, newV);
+            });
+            channelBoxes.getChildren().add(cb);
+        }
+
+        HBox maRow = new HBox(8, maLabel, maSelector);
+        maRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label indicatorsTitle = new Label("Chart indicators");
+        indicatorsTitle.setStyle("""
+                -fx-text-fill: white;
+                -fx-font-size: 13px;
+                -fx-font-weight: 700;
+                """);
+
+        VBox indicatorsCard = new VBox(10, indicatorsTitle, maRow, channelBoxes);
+        indicatorsCard.setPadding(new Insets(12));
+        indicatorsCard.setStyle("""
+                -fx-background-color: rgba(255,255,255,0.06);
+                -fx-background-radius: 16;
+                -fx-border-radius: 16;
+                -fx-border-color: rgba(255,255,255,0.10);
+                """);
+
+        header.getChildren().addAll(title, badge, chartToggleButton, status);
 
         /*
          * ─────────────────────────────────────────────────────────────
@@ -902,7 +941,8 @@ public class DerivClientMainWindow {
                         header,
                         balancePanel,
                         card,
-                        directionButton
+                        directionButton,
+                        indicatorsCard
                 );
 
         rightColumn.setFillWidth(true);
@@ -1326,7 +1366,9 @@ public class DerivClientMainWindow {
 
             case SHIFT -> {
 
-                if (isTextInputFocused()) {
+                if (stakeField.isFocused()) {
+                    releaseTextFocus();
+                } else if (isTextInputFocused()) {
                     return;
                 }
 

@@ -1,6 +1,7 @@
 package com.zoosool.state;
 
 import com.zoosool.deriv.DerivTradingService;
+import com.zoosool.enums.ChartChannel;
 import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
@@ -8,7 +9,9 @@ import javafx.application.Platform;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.collections.ObservableSet;
 
+import java.util.EnumSet;
 import java.util.List;
 
 public class TradeWindowState {
@@ -17,6 +20,7 @@ public class TradeWindowState {
 
     private final BooleanProperty autoTradeEnabled = new SimpleBooleanProperty(false);
     private final BooleanProperty allowEquals = new SimpleBooleanProperty(false);
+    private final ObservableSet<ChartChannel> enabledChannels = FXCollections.observableSet(EnumSet.noneOf(ChartChannel.class));
     private final ObjectProperty<ActiveSymbol> selectedAsset = new SimpleObjectProperty<>(null);
     private final StringProperty basis    = new SimpleStringProperty("stake");
     private final IntegerProperty duration = new SimpleIntegerProperty(2);
@@ -90,6 +94,13 @@ public class TradeWindowState {
     public IntegerProperty selectedMaPeriodProperty() { return selectedMaPeriod; }
     public int getSelectedMaPeriod() { return selectedMaPeriod.get(); }
     public void setSelectedMaPeriod(int v) { selectedMaPeriod.set(v); }
+
+    public ObservableSet<ChartChannel> enabledChannels() { return enabledChannels; }
+    public boolean isChannelEnabled(ChartChannel c) { return enabledChannels.contains(c); }
+    public void setChannelEnabled(ChartChannel c, boolean on) {
+        if (on) enabledChannels.add(c);
+        else enabledChannels.remove(c);
+    }
 
     // balance: источник — поток сокета, поэтому мутация проперти маршалится в FX-поток здесь
     private final ObjectProperty<Balance> balance = new SimpleObjectProperty<>(null);
