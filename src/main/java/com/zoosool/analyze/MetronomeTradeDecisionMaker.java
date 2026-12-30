@@ -4,10 +4,12 @@ import com.zoosool.deriv.DerivTradingService;
 import com.zoosool.model.Contract;
 import com.zoosool.model.TickStatsSnapshot;
 import com.zoosool.state.TradeWindowState;
+import javafx.application.Platform;
 
 import java.math.BigDecimal;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 
 public final class MetronomeTradeDecisionMaker implements TradeDecisionMaker {
@@ -17,28 +19,33 @@ public final class MetronomeTradeDecisionMaker implements TradeDecisionMaker {
     private final DerivTradingService trading;
     private final TradeWindowState tradeWindowState;
     private final BiConsumer<String, Double> tradeMarker;
+    private final TradeSessionTracker journal;
 
     private volatile boolean tradingEnabled;
     private volatile boolean firstTradeMarked = false;
 
     private final AtomicInteger remainingTrades = new AtomicInteger(0);
+    private final AtomicLong enableGen = new AtomicLong(0);
 
     public MetronomeTradeDecisionMaker(
             DerivTradingService trading,
             TradeWindowState tradeWindowState,
             BiConsumer<String, Double> tradeMarker,
-            Runnable tradeMarkerClearer) {
+            Runnable tradeMarkerClearer,
+            TradeSessionTracker journal) {
 
         this.trading = Objects.requireNonNull(trading, "trading");
         this.tradeWindowState = Objects.requireNonNull(tradeWindowState, "tradeWindowState");
         this.tradeMarker = Objects.requireNonNull(tradeMarker, "tradeMarker");
         Objects.requireNonNull(tradeMarkerClearer, "tradeMarkerClearer");
+        this.journal = Objects.requireNonNull(journal, "journal");
 
         this.tradingEnabled = tradeWindowState.isAutoTradeEnabled();
 
         tradeWindowState.autoTradeEnabledProperty().addListener((obs, oldV, newV) -> {
             this.tradingEnabled = newV;
             this.firstTradeMarked = false;
+            enableGen.incrementAndGet();
             if (newV) {
                 remainingTrades.set(tradeWindowState.getDuration());
             } else {
@@ -67,12 +74,17 @@ public final class MetronomeTradeDecisionMaker implements TradeDecisionMaker {
         if (!tradingEnabled) return;
 
         if (remainingTrades.get() > 0) {
-            if (dir == DerivTradingService.Direction.UP) {
-                trading.buyRise(contract);
-            } else {
-                trading.buyFall(contract);
+            long sendMs = System.currentTimeMillis();
+            var buyF = trading.buyTracked(dir, contract);
+            journal.track(symbol, dir, contract, snapshot.lastQuote(), sendMs, buyF);
+            if (remainingTrades.decrementAndGet() == 0) {
+                long gen = enableGen.get();
+                Platform.runLater(() -> {
+                    if (enableGen.get() == gen && tradeWindowState.isAutoTradeEnabled()) {
+                        tradeWindowState.setAutoTradeEnabled(false);
+                    }
+                });
             }
-            remainingTrades.addAndGet(-1);
 
             Double lastQuote = snapshot.lastQuote();
             if (!firstTradeMarked && lastQuote != null) {

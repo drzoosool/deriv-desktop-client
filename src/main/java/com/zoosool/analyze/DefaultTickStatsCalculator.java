@@ -483,7 +483,7 @@ public final class DefaultTickStatsCalculator implements TickStatsCalculator {
             case "stpRNG3" -> 0.3;
             case "stpRNG4" -> 0.4;
             case "stpRNG5" -> 0.5;
-            default -> null;
+            default -> 1.0;
         };
     }
 

@@ -346,7 +346,16 @@ public final class DerivTradingService {
                 ? null
                 : buy.path("transaction_id").asLong();
 
-        return new BuyAck(contractId, txId);
+        String contractType = resp.path("echo_req").path("parameters").path("contract_type").asText(null);
+
+        return new BuyAck(
+                contractId,
+                txId,
+                contractType,
+                buy.path("buy_price").asDouble(Double.NaN),
+                buy.path("payout").asDouble(Double.NaN),
+                buy.path("purchase_time").asLong(0),
+                buy.path("start_time").asLong(0));
     }
 
     private DerivConnector ws() {
@@ -369,7 +378,19 @@ public final class DerivTradingService {
         return t;
     }
 
-    private record BuyAck(long contractId, Long transactionId) { }
+    public record BuyAck(
+            long contractId,
+            Long transactionId,
+            String contractType,
+            double buyPrice,
+            double payout,
+            long purchaseTime,
+            long startTime) { }
+
+    public CompletableFuture<BuyAck> buyTracked(Direction dir, Contract contract) {
+        Objects.requireNonNull(dir, "dir");
+        return buyAck(dir == Direction.UP ? "CALL" : "PUT", contract);
+    }
 
     private record PocState(boolean sold, boolean expired, String status, double profit, JsonNode payload) { }
 

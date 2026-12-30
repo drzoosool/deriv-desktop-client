@@ -16,11 +16,13 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 public final class DefaultDerivConnector implements DerivConnector {
@@ -38,6 +40,10 @@ public final class DefaultDerivConnector implements DerivConnector {
     private static final long RECONNECT_JITTER_MILLIS = 250;
     private static final long AUTHORIZE_TIMEOUT_SECONDS = 10;
     private static final long CONNECT_STEP_TIMEOUT_SECONDS = 15;
+    private static final long ROTATE_AFTER_MILLIS = 55 * 60_000L;
+    private static final long ROTATE_RETRY_MILLIS = 60_000L;
+    private static final long OLD_WS_DRAIN_MAX_MILLIS = 15_000L;
+    private static final long OLD_WS_DRAIN_POLL_MILLIS = 250L;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Object swapLock = new Object();
@@ -49,6 +55,7 @@ public final class DefaultDerivConnector implements DerivConnector {
     });
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     private final AtomicInteger reconnectAttempt = new AtomicInteger(0);
+    private final AtomicLong connectionGen = new AtomicLong(0);
 
     private volatile DerivWsClient ws;
     private volatile DerivSession session;
@@ -130,21 +137,20 @@ public final class DefaultDerivConnector implements DerivConnector {
         return f;
     }
 
-    private void doConnect(CompletableFuture<DerivSession> f) {
-        final DerivConnection derivConnection;
-        try {
-            if (state.get() == ConnectionState.CLOSED) {
-                f.completeExceptionally(new IllegalStateException("Connector is CLOSED"));
-                return;
-            }
-            derivConnection = DerivWebSocketClientFactory.getClient(cfg, log, tickHandler, balanceHandler);
-        } catch (Throwable ex) {
-            onConnectFailed(f, ex);
-            return;
-        }
+    private record BuiltConnection(DerivWsClient ws, DerivSession session) { }
 
-        final DerivWsClient wsLocal = derivConnection.ws();
+    private BuiltConnection buildConnection(boolean rotation) {
+        DerivConnection derivConnection;
         try {
+            derivConnection = DerivWebSocketClientFactory.getClient(cfg, log, tickHandler, balanceHandler);
+        } catch (RuntimeException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new java.util.concurrent.CompletionException(ex);
+        }
+        DerivWsClient wsLocal = derivConnection.ws();
+        try {
+            wsLocal.setPushesMuted(rotation);
             wsLocal.setDisconnectListener((where, ex) -> {
                 if (wsLocal == this.ws) {
                     invalidate(ex, "ws/" + where);
@@ -161,7 +167,9 @@ public final class DefaultDerivConnector implements DerivConnector {
                     .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .join();
 
-            tickHandler.onReconnect("connect/new-session");
+            if (!rotation) {
+                tickHandler.onReconnect("connect/new-session");
+            }
 
             tickSubscriptions.subscribeAll(wsLocal, newSession.stepIndices())
                     .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -170,11 +178,33 @@ public final class DefaultDerivConnector implements DerivConnector {
                     .orTimeout(CONNECT_STEP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .join();
 
+            return new BuiltConnection(wsLocal, newSession);
+        } catch (Throwable ex) {
+            try { wsLocal.close(); } catch (Exception ignore) {}
+            throw ex;
+        }
+    }
+
+    private void doConnect(CompletableFuture<DerivSession> f) {
+        final BuiltConnection built;
+        try {
+            if (state.get() == ConnectionState.CLOSED) {
+                f.completeExceptionally(new IllegalStateException("Connector is CLOSED"));
+                return;
+            }
+            built = buildConnection(false);
+        } catch (Throwable ex) {
+            onConnectFailed(f, ex);
+            return;
+        }
+
+        final DerivWsClient wsLocal = built.ws();
+        try {
             DerivWsClient oldWs;
             synchronized (swapLock) {
                 oldWs = this.ws;
                 this.ws = wsLocal;
-                this.session = newSession;
+                this.session = built.session();
             }
 
             if (oldWs != null) {
@@ -188,7 +218,9 @@ public final class DefaultDerivConnector implements DerivConnector {
                 return;
             }
             reconnectAttempt.set(0);
-            f.complete(newSession);
+            long gen = connectionGen.incrementAndGet();
+            scheduleRotation(gen, ROTATE_AFTER_MILLIS);
+            f.complete(built.session());
 
             if (!wsLocal.isOpen()) {
                 invalidate(new IllegalStateException("WS closed right after connect"), "connect/closed-after-success");
@@ -197,6 +229,84 @@ public final class DefaultDerivConnector implements DerivConnector {
         } catch (Throwable ex) {
             try { wsLocal.close(); } catch (Exception ignore) {}
             onConnectFailed(f, ex);
+        }
+    }
+
+    private void scheduleRotation(long gen, long delayMillis) {
+        try {
+            reconnectScheduler.schedule(() -> {
+                try {
+                    connectExecutor.execute(() -> rotate(gen));
+                } catch (RejectedExecutionException ignore) {
+                }
+            }, delayMillis, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignore) {
+        }
+    }
+
+    private boolean isCurrent(long gen) {
+        return connectionGen.get() == gen && state.get() == ConnectionState.CONNECTED;
+    }
+
+    private void rotate(long gen) {
+        if (!isCurrent(gen)) return;
+
+        log.accept("🔄 planned WS rotation started gen=" + gen);
+        long t0 = System.nanoTime();
+
+        BuiltConnection built;
+        try {
+            built = buildConnection(true);
+        } catch (Throwable ex) {
+            log.accept("❗ planned WS rotation failed: " + unwrap(ex) + " — retry in " + ROTATE_RETRY_MILLIS + "ms");
+            if (isCurrent(gen)) {
+                scheduleRotation(gen, ROTATE_RETRY_MILLIS);
+            }
+            return;
+        }
+
+        DerivWsClient newWs = built.ws();
+        DerivWsClient oldWs;
+        long newGen;
+        synchronized (swapLock) {
+            if (!isCurrent(gen)) {
+                try { newWs.close(); } catch (Exception ignore) {}
+                log.accept("🔄 planned WS rotation aborted: connection changed meanwhile");
+                return;
+            }
+            oldWs = this.ws;
+            if (oldWs != null) {
+                oldWs.setPushesMuted(true);
+            }
+            newWs.setPushesMuted(false);
+            this.ws = newWs;
+            this.session = built.session();
+            newGen = connectionGen.incrementAndGet();
+        }
+
+        log.accept("🔄 planned WS rotation done in " + ((System.nanoTime() - t0) / 1_000_000) + "ms gen=" + newGen);
+        scheduleRotation(newGen, ROTATE_AFTER_MILLIS);
+
+        if (!newWs.isOpen()) {
+            invalidate(new IllegalStateException("WS closed right after rotation"), "rotate/closed-after-success");
+        }
+
+        if (oldWs != null) {
+            drainAndClose(oldWs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OLD_WS_DRAIN_MAX_MILLIS));
+        }
+    }
+
+    private void drainAndClose(DerivWsClient oldWs, long deadlineNanos) {
+        if (!oldWs.isOpen()) return;
+        if (oldWs.pendingCount() == 0 || System.nanoTime() >= deadlineNanos) {
+            try { oldWs.close(); } catch (Exception ignore) {}
+            return;
+        }
+        try {
+            reconnectScheduler.schedule(() -> drainAndClose(oldWs, deadlineNanos),
+                    OLD_WS_DRAIN_POLL_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ex) {
+            try { oldWs.close(); } catch (Exception ignore) {}
         }
     }
 
@@ -285,8 +395,12 @@ public final class DefaultDerivConnector implements DerivConnector {
 
         CompletableFuture<JsonNode> f = cur.sendRequest(req);
         return f.whenComplete((resp, ex) -> {
-            if (ex != null && !(unwrap(ex) instanceof DerivApiException)) {
+            if (ex == null || cur != this.ws) return;
+            Throwable t = unwrap(ex);
+            if (!(t instanceof DerivApiException apiEx)) {
                 invalidate(ex, "sendRequest");
+            } else if (apiEx.isServerClosing()) {
+                invalidate(ex, "sendRequest/" + apiEx.code());
             }
         });
     }
@@ -298,8 +412,13 @@ public final class DefaultDerivConnector implements DerivConnector {
         if (st == ConnectionState.CLOSED || st == ConnectionState.CONNECTING) return;
         if (st == ConnectionState.DISCONNECTED) return;
 
-        boolean changed = state.compareAndSet(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, "invalidate/" + where);
-        if (!changed) return;
+        DerivWsClient cur;
+        synchronized (swapLock) {
+            boolean changed = state.compareAndSet(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, "invalidate/" + where);
+            if (!changed) return;
+            connectionGen.incrementAndGet();
+            cur = this.ws;
+        }
 
         try {
             tickHandler.onReconnect("invalidate/" + where);
@@ -307,7 +426,6 @@ public final class DefaultDerivConnector implements DerivConnector {
             // Do not let stats pipeline affect reconnect logic.
         }
 
-        DerivWsClient cur = this.ws;
         if (cur != null) {
             try { cur.close(); } catch (Exception ignore) {}
         }
@@ -320,6 +438,7 @@ public final class DefaultDerivConnector implements DerivConnector {
         if (state.get() == ConnectionState.CLOSED) return;
 
         state.set(ConnectionState.CLOSED, "close");
+        connectionGen.incrementAndGet();
 
         CompletableFuture<DerivSession> cf = connectingFuture;
         if (cf != null) {

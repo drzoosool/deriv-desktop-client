@@ -6,6 +6,7 @@ import com.zoosool.enums.ChartChannel;
 import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
+import com.zoosool.model.PnlSummary;
 import com.zoosool.model.DerivSession;
 import com.zoosool.state.TradeWindowState;
 import javafx.application.Platform;
@@ -484,6 +485,8 @@ public class DerivClientMainWindow {
                     }
                 });
 
+        state.setDuration(selectorDurationTicks.getValue());
+
         state.durationProperty()
                 .addListener((obs, oldV, newV) -> {
 
@@ -746,10 +749,23 @@ public class DerivClientMainWindow {
                 allowEqualsCheckBox.isSelected()
         );
 
+        CheckBox journalCheckBox = new CheckBox("Trade journal");
+        journalCheckBox.setSelected(state.isJournalEnabled());
+        journalCheckBox.setFocusTraversable(false);
+        journalCheckBox.selectedProperty().addListener((obs, oldV, newV) -> {
+            applyCheckBoxStyle(journalCheckBox, newV);
+            if (newV != state.isJournalEnabled()) {
+                state.setJournalEnabled(newV);
+                logView.log("Trade journal: " + (newV ? "ON" : "OFF"));
+            }
+        });
+        applyCheckBoxStyle(journalCheckBox, journalCheckBox.isSelected());
+
         HBox checkBoxes = new HBox(
                 16,
                 autoTradeCheckBox,
-                allowEqualsCheckBox
+                allowEqualsCheckBox,
+                journalCheckBox
         );
 
         checkBoxes.setAlignment(Pos.CENTER_LEFT);
@@ -911,7 +927,27 @@ public class DerivClientMainWindow {
                 )
         );
 
-        VBox balancePanel = new VBox(2, balanceCaption, balanceValue);
+        Label sessionPnlValue = new Label();
+        sessionPnlValue.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+        Label totalPnlValue = new Label();
+        totalPnlValue.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        Label recoverValue = new Label();
+        recoverValue.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        Runnable refreshPnl = () -> {
+            PnlSummary p = state.getPnl();
+            sessionPnlValue.setText(formatSessionPnl(p));
+            sessionPnlValue.setTextFill(pnlColor(p == null ? null : p.sessionProfit()));
+            totalPnlValue.setText(formatTotalPnl(p));
+            totalPnlValue.setTextFill(pnlColor(p == null ? null : p.totalProfit()));
+            recoverValue.setText(formatRecover(p));
+            recoverValue.setTextFill(recoverColor(p == null ? null : p.fromAnchor()));
+        };
+        state.pnlProperty().addListener((obs, oldV, newV) -> refreshPnl.run());
+        refreshPnl.run();
+
+        VBox balancePanel = new VBox(2, balanceCaption, balanceValue, sessionPnlValue, totalPnlValue, recoverValue);
         balancePanel.setPadding(new Insets(10, 14, 10, 14));
         balancePanel.setFillWidth(true);
         balancePanel.setStyle("""
@@ -1286,7 +1322,39 @@ public class DerivClientMainWindow {
      * ═════════════════════════════════════════════════════════════════
      */
 
+    private static int stakeShiftFor(KeyEvent e) {
+        String text = e.getText() == null ? "" : e.getText().toLowerCase();
+
+        if (e.isShiftDown()) {
+            return 0;
+        }
+
+        if (e.getCode() == KeyCode.OPEN_BRACKET || text.equals("[") || text.equals("х")) {
+            return 1;
+        }
+
+        if (e.getCode() == KeyCode.QUOTE || text.equals("'") || text.equals("э")) {
+            return -1;
+        }
+
+        return 0;
+    }
+
     public void handleHotkey(KeyEvent e) {
+
+        int stakeShift = stakeShiftFor(e);
+
+        if (stakeShift != 0) {
+
+            if (isTextInputFocused()) {
+                return;
+            }
+
+            stepStake(stakeShift > 0);
+
+            e.consume();
+            return;
+        }
 
         int assetShift = assetShiftFor(e);
 
@@ -1314,7 +1382,7 @@ public class DerivClientMainWindow {
                         "Direction: UP (key)"
                 );
 
-                stepStakeOnArrow(e.getCode() == KeyCode.PAGE_UP);
+                stepStakeOnArrow();
 
                 e.consume();
             }
@@ -1329,7 +1397,7 @@ public class DerivClientMainWindow {
                         "Direction: DOWN (key)"
                 );
 
-                stepStakeOnArrow(e.getCode() == KeyCode.PAGE_DOWN);
+                stepStakeOnArrow();
 
                 e.consume();
             }
@@ -1403,11 +1471,16 @@ public class DerivClientMainWindow {
         }
     }
 
-    private void stepStakeOnArrow(boolean force) {
+    private void stepStakeOnArrow() {
 
-        if (!force && !state.isAutoTradeEnabled()) {
+        if (!state.isAutoTradeEnabled()) {
             return;
         }
+
+        stepStake(true);
+    }
+
+    private void stepStake(boolean up) {
 
         BigDecimal currentStake = parseStakeOrLog();
 
@@ -1431,16 +1504,26 @@ public class DerivClientMainWindow {
             return;
         }
 
-        BigDecimal nextStake =
-                (adder
-                        ? currentStake.add(coefficient)
-                        : currentStake.multiply(coefficient))
-                        .setScale(2, RoundingMode.CEILING);
+        BigDecimal nextStake;
+
+        if (up) {
+            nextStake = (adder
+                    ? currentStake.add(coefficient)
+                    : currentStake.multiply(coefficient))
+                    .setScale(2, RoundingMode.CEILING);
+        } else {
+            BigDecimal min = new BigDecimal(TradeWindowState.DEFAULT_STAKE);
+            nextStake = (adder
+                    ? currentStake.subtract(coefficient)
+                    : currentStake.divide(coefficient, 2, RoundingMode.FLOOR))
+                    .setScale(2, RoundingMode.FLOOR)
+                    .max(min);
+        }
 
         state.setStake(nextStake.toPlainString());
 
         logView.log(
-                "Stake " + (adder ? "+" : "x") + coefficient.toPlainString()
+                "Stake " + (up ? (adder ? "+" : "x") : (adder ? "-" : "/")) + coefficient.toPlainString()
                         + ": " + currentStake.toPlainString()
                         + " -> " + nextStake.toPlainString()
         );
@@ -1737,6 +1820,41 @@ public class DerivClientMainWindow {
         )
                 ? "N/A"
                 : value;
+    }
+
+    private static String formatSessionPnl(PnlSummary p) {
+        if (p == null || p.sessionId() == 0) return "Session: —";
+        return "Session #" + p.sessionId() + " " + (p.sessionRunning() ? "▶" : "■")
+                + "  " + signed(p.sessionProfit())
+                + "   trades " + p.sessionTrades();
+    }
+
+    private static String formatTotalPnl(PnlSummary p) {
+        if (p == null) return "Total —";
+        return "Total " + signed(p.totalProfit()) + "   trades " + p.totalTrades();
+    }
+
+    private static String formatRecover(PnlSummary p) {
+        String from = (p == null || p.anchorSessionId() == 0) ? "" : " #" + p.anchorSessionId();
+        BigDecimal v = p == null ? null : p.fromAnchor();
+        if (v == null) return "Peak" + from + ": —";
+        return "From peak" + from + ": " + signed(v);
+    }
+
+    private static javafx.scene.paint.Color recoverColor(BigDecimal v) {
+        if (v == null) return javafx.scene.paint.Color.rgb(255, 255, 255, 0.7);
+        return v.signum() >= 0 ? javafx.scene.paint.Color.web("#22c55e") : javafx.scene.paint.Color.web("#ef4444");
+    }
+
+    private static String signed(BigDecimal v) {
+        if (v == null) return "—";
+        BigDecimal r = v.setScale(2, RoundingMode.HALF_UP);
+        return (r.signum() > 0 ? "+" : "") + r.toPlainString();
+    }
+
+    private static javafx.scene.paint.Color pnlColor(BigDecimal v) {
+        if (v == null || v.signum() == 0) return javafx.scene.paint.Color.rgb(255, 255, 255, 0.7);
+        return v.signum() > 0 ? javafx.scene.paint.Color.web("#22c55e") : javafx.scene.paint.Color.web("#ef4444");
     }
 
     private static String formatBalance(Balance b) {

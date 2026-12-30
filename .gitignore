@@ -5,6 +5,7 @@ trade-data/
 !**/src/test/**/target/
 .kotlin
 config.deriv.properties
+config.bybit.properties
 
 ### IntelliJ IDEA ###
 .idea

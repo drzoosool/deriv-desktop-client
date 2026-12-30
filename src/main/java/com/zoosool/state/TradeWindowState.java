@@ -5,6 +5,7 @@ import com.zoosool.enums.ChartChannel;
 import com.zoosool.enums.StakeStepMode;
 import com.zoosool.model.ActiveSymbol;
 import com.zoosool.model.Balance;
+import com.zoosool.model.PnlSummary;
 import javafx.application.Platform;
 import javafx.beans.property.*;
 import javafx.collections.FXCollections;
@@ -20,6 +21,7 @@ public class TradeWindowState {
 
     private final BooleanProperty autoTradeEnabled = new SimpleBooleanProperty(false);
     private final BooleanProperty allowEquals = new SimpleBooleanProperty(false);
+    private final BooleanProperty journalEnabled = new SimpleBooleanProperty(false);
     private final ObservableSet<ChartChannel> enabledChannels = FXCollections.observableSet(EnumSet.noneOf(ChartChannel.class));
     private final ObjectProperty<ActiveSymbol> selectedAsset = new SimpleObjectProperty<>(null);
     private final StringProperty basis    = new SimpleStringProperty("stake");
@@ -38,6 +40,18 @@ public class TradeWindowState {
     private final IntegerProperty selectedMaPeriod = new SimpleIntegerProperty(16);
 
     private final ObservableList<ActiveSymbol> symbols = FXCollections.observableArrayList();
+
+    public TradeWindowState() {
+        selectedAsset.addListener((obs, oldV, newV) -> {
+            if (newV == null || newV.symbol() == null) return;
+            String symbol = newV.symbol();
+            if (symbol.startsWith("1HZ")) {
+                allowEquals.set(true);
+            } else if (symbol.startsWith("stpRNG")) {
+                allowEquals.set(false);
+            }
+        });
+    }
 
     // symbols
     public ObservableList<ActiveSymbol> getSymbols() { return symbols; }
@@ -84,6 +98,10 @@ public class TradeWindowState {
     public boolean isAllowEquals() { return allowEquals.get(); }
     public void setAllowEquals(boolean v) { allowEquals.set(v); }
 
+    public BooleanProperty journalEnabledProperty() { return journalEnabled; }
+    public boolean isJournalEnabled() { return journalEnabled.get(); }
+    public void setJournalEnabled(boolean v) { journalEnabled.set(v); }
+
 
     // NEW: direction
     public ObjectProperty<DerivTradingService.Direction> directionProperty() { return direction; }
@@ -112,6 +130,19 @@ public class TradeWindowState {
             balance.set(v);
         } else {
             Platform.runLater(() -> balance.set(v));
+        }
+    }
+
+
+    private final ObjectProperty<PnlSummary> pnl = new SimpleObjectProperty<>(PnlSummary.empty());
+
+    public ObjectProperty<PnlSummary> pnlProperty() { return pnl; }
+    public PnlSummary getPnl() { return pnl.get(); }
+    public void setPnl(PnlSummary v) {
+        if (Platform.isFxApplicationThread()) {
+            pnl.set(v);
+        } else {
+            Platform.runLater(() -> pnl.set(v));
         }
     }
 }

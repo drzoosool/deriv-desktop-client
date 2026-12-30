@@ -29,6 +29,7 @@ public class DerivDesktopClientApp extends Application {
 
     private DerivClientMainWindow derivClientMainWindow;
     private final AppLogView appLogView = new AppLogView();
+    private TradeSessionTracker tradeJournal;
 
     private ExecutorService appIoExecutor;
     private ScheduledExecutorService pingScheduler;
@@ -71,17 +72,26 @@ public class DerivDesktopClientApp extends Application {
 
         chartView = new TickChartView(tradeWindowState, appLogView.logger());
 
+        tradeJournal = new TradeSessionTracker(Path.of("trade-journal"), chartView::drawnSeries, appLogView.logger());
+        tradeJournal.bind(tradeWindowState);
+
         MetronomeTradeDecisionMaker metronomeTradeDecisionMaker =
                 new MetronomeTradeDecisionMaker(
                         trading, tradeWindowState,
-                        chartView::setTradeMarker, chartView::clearTradeMarker);
+                        chartView::setTradeMarker, chartView::clearTradeMarker,
+                        tradeJournal);
 
         // раздаём снапшот и в статистику, и в график
         FanOutTickStatsSink uiSink = new FanOutTickStatsSink(chartView);
 
         TickDecisionEngineSink tickDecisionEngineSink = new TickDecisionEngineSink(uiSink, metronomeTradeDecisionMaker);
         TickStatsCalculatorFactory statsCalcFactory =
-                symbol -> new DefaultTickStatsCalculator(symbol, tickDecisionEngineSink);
+                symbol -> {
+                    TickStatsCalculator calc = new DefaultTickStatsCalculator(symbol, tickDecisionEngineSink);
+                    return StepNormalizingTickStatsCalculator.isNativeStepSymbol(symbol)
+                            ? calc
+                            : new StepNormalizingTickStatsCalculator(calc);
+                };
 
         tickEventRouterService = new TickEventRouterService(
                 appLogView.logger(),
@@ -91,7 +101,10 @@ public class DerivDesktopClientApp extends Application {
         );
 
         TickHandler tickHandler = new TickHandler(appLogView.logger(), tickEventRouterService);
-        BalanceHandler balanceHandler = new BalanceHandler(balanceHolder, tradeWindowState::setBalance, appLogView.logger());
+        BalanceHandler balanceHandler = new BalanceHandler(balanceHolder, b -> {
+            tradeWindowState.setBalance(b);
+            tradeJournal.onBalance(b);
+        }, appLogView.logger());
         DerivTickSubscriptionsService derivTickSubscriptionsService = new DerivTickSubscriptionsService(appLogView.logger());
         DerivBalanceSubscriptionsService derivBalanceSubscriptionsService = new DerivBalanceSubscriptionsService(appLogView.logger());
 
@@ -283,6 +296,11 @@ public class DerivDesktopClientApp extends Application {
         if (appIoExecutor != null) {
             appIoExecutor.shutdownNow();
             appIoExecutor = null;
+        }
+
+        if (tradeJournal != null) {
+            tradeJournal.close();
+            tradeJournal = null;
         }
 
         appLogView.close();

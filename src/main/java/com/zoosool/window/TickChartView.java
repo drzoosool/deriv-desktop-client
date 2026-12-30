@@ -65,6 +65,12 @@ public final class TickChartView implements TickStatsSink, Resetable {
             return out;
         }
 
+        synchronized DrawnSeries drawnSnapshot() {
+            double[][] mas = new double[MA_PERIODS.length][];
+            for (int p = 0; p < MA_PERIODS.length; p++) mas[p] = maSnapshot(p);
+            return new DrawnSeries(pricesSnapshot(), MA_PERIODS.clone(), mas);
+        }
+
         synchronized double[] maSnapshot(int periodIndex) {
             double[] out = new double[size];
             int start = (head - size) % CAPACITY;
@@ -81,6 +87,13 @@ public final class TickChartView implements TickStatsSink, Resetable {
     private final Canvas canvas = new Canvas();
 
     private final Map<String, Ring> buffers = new ConcurrentHashMap<>();
+
+    public record DrawnSeries(double[] prices, int[] maPeriods, double[][] maValues) { }
+
+    public DrawnSeries drawnSeries(String symbol) {
+        Ring r = symbol == null ? null : buffers.get(symbol);
+        return r == null ? new DrawnSeries(new double[0], MA_PERIODS.clone(), new double[MA_PERIODS.length][0]) : r.drawnSnapshot();
+    }
     private volatile String currentSymbol = null;
 
     private volatile String tradeMarkerSymbol = null;

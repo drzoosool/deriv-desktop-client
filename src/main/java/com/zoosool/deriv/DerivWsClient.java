@@ -70,6 +70,14 @@ public class DerivWsClient extends WebSocketClient {
      */
     private volatile BiConsumer<String, Exception> disconnectListener;
 
+    private volatile boolean pushesMuted;
+
+    public static boolean isConnectionLostCode(String code) {
+        return "ServerClosing".equals(code)
+                || "AuthorizationRequired".equals(code)
+                || "InvalidToken".equals(code);
+    }
+
     public DerivWsClient(URI serverUri,
                          String token,
                          Consumer<String> log,
@@ -89,6 +97,14 @@ public class DerivWsClient extends WebSocketClient {
 
     public CompletableFuture<JsonNode> authorized() {
         return authorizeResp;
+    }
+
+    public void setPushesMuted(boolean muted) {
+        this.pushesMuted = muted;
+    }
+
+    public int pendingCount() {
+        return pending.size();
     }
 
     @Override
@@ -178,20 +194,30 @@ public class DerivWsClient extends WebSocketClient {
                 ApiErrorConsole.apiError(node, sentRequest);
             }
 
+            String errorCode = hasError ? node.path("error").path("code").asText(null) : null;
+
             if (f != null) {
                 if (hasError) {
-                    f.completeExceptionally(new DerivApiException(node.get("error").toString()));
+                    f.completeExceptionally(new DerivApiException(errorCode, node.get("error").toString()));
                 } else {
                     f.complete(node);
                 }
             }
 
             if (hasError && f == null) {
+                if (isConnectionLostCode(errorCode)) {
+                    log("⚠️ server signals connection loss: " + errorCode);
+                    fireDisconnect("server/" + errorCode, new DerivApiException(errorCode, node.get("error").toString()));
+                }
                 return;
             }
 
             // 2) Handle pushes
-            if ("pong".equals(msgType)) {
+            if ("ping".equals(msgType) || "pong".equals(msgType)) {
+                return;
+            }
+
+            if (pushesMuted && ("tick".equals(msgType) || "balance".equals(msgType))) {
                 return;
             }
 
